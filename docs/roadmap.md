@@ -8,18 +8,26 @@
 | v0.4.0 | PATH-based plugin discovery, listing, conflict detection, and a plugin developer guide |
 | v0.5.0+ | Multi-device operations, plugin distribution and updates, third-party integrations, and possible native Go ADB transport |
 
+Doctor, Device Info, Health Check, and Health Wait move to v0.2.0 so v0.1.0 can focus on saving evidence from failed CI tests and validating explicit recovery for one reproduced visible ANR case.
+
 ## Implementation order
 
-1. Build the minimum CLI, executor, ADB client, and device selector. Add `version` and `device list` and test them with fakes.
-2. Start with the [reported Pixel Launcher ANR in maestro-playground](research/maestro.md#first-validation-candidate). On the corresponding emulator image, check whether `uiautomator dump` provides enough evidence to identify the visible dialog and the intended dismissal control.
-3. Implement diagnostics collection, ANR detection, and explicit dismissal as one workflow. Verify it on the emulator with a fresh hierarchy after dismissal.
-4. Add CI and GoReleaser configuration, then verify behavior on supported targets.
+1. Bootstrap the Go module and CLI with help, version, CI, and lint.
+2. Implement the executor, typed ADB client, device listing, and selection. Test them with fakes.
+3. Validate ANR feasibility on the emulator for the [reported Pixel Launcher case](research/maestro.md#first-validation-candidate). Check dialog and control identification, transport pinning, and verification of disappearance before building detection and recovery.
+4. Implement diagnostics collection and the manifest.
+5. Implement ANR detection using sanitized fixtures from validation.
+6. Implement explicit recovery and verify pre-action and post-action evidence on the documented emulator.
+7. Prepare binary distribution with GoReleaser and verify supported targets.
 
-Before coding:
+Check project name availability. Record the Go version and supported operating systems during bootstrap. Pin upstream reference commits and check their licenses before reuse.
 
-- Check if the project name is available.
-- Pin the upstream commits used as references. Check licenses before reusing upstream material.
-- Record the Go version, supported operating systems, CLI defaults, and exit codes in the relevant specs.
+## Notes for future PRs
+
+Use these open questions as a guide when building each feature. They do not need answers before PR #1 can merge.
+
+- **ADB client** — What happens if the configured ADB client and the running server use different versions?
+- **ANR recovery** — How recent is the UI hierarchy when droidctl taps? Consider the time it takes to capture, transfer, and save it.
 
 ## v0.1.0 release checklist
 

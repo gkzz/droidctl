@@ -8,6 +8,8 @@ Android Platform-Tools already implements the transport and device commands need
 
 Invoke `adb` through a reusable executor and isolate its arguments and output parsing in the ADB client.
 
+Address diagnostics collection and dismissal by the transport ID returned by the original ADB server. A replacement device can reuse a serial during collection. Stop when the original transport can no longer be confirmed and preserve evidence already published.
+
 ## Alternatives
 
 Write an ADB protocol client in Go.

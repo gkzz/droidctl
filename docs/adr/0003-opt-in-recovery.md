@@ -6,7 +6,7 @@ Dismissal changes device state and may remove evidence of a test failure.
 
 ## Decision
 
-Separate detection from dismissal and require the caller to request dismissal explicitly.
+Separate detection from dismissal. Require an explicit serial and a new evidence directory. Revalidate the device and dialog, then publish the pre-action hierarchy before sending any input. Failed pre-action evidence publication blocks recovery.
 
 ## Alternatives
 
@@ -14,7 +14,7 @@ Automatically dismiss detected dialogs during diagnostics or readiness checks.
 
 ## Consequences
 
-Users and CI can inspect failures before deciding whether to act. Recovery verifies the result with a fresh hierarchy.
+Users and CI can inspect failures before deciding whether to act. Recovery attempts one action and verifies its result against the expected foreground context on the original transport. Failure to establish the outcome leaves recovery unverified and preserves available evidence.
 
 ## References
 

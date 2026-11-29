@@ -2,30 +2,33 @@
 
 Status: Proposed for v0.1.0
 
-ANR means “application not responding.” Detection and recovery live in `internal/anr/`. The commands inspect visible dialogs. Android can raise ANRs without displaying a dialog. Call them from `internal/cli/` and use the selected device's [ADB UI hierarchy](adb.md).
+ANR means “application not responding.” Android can raise ANRs without displaying a dialog. `anr detect` examines the current foreground UI and reports `detected`, `not_detected`, or `indeterminate`. Report `indeterminate` when the hierarchy is missing, invalid, or insufficient to assess the visible UI. A recognizable ANR may be detected even when it is outside the recovery profile.
 
-| Command | Behavior |
+## Recovery profile
+
+Start with one reproduced case. Use the [reported Pixel Launcher failure](../research/maestro.md#first-validation-candidate) as the first validation candidate. Record the exact emulator image/build, app, locale, display configuration, ANR and control signatures, and observable before and after window states. Enable dismissal only after this profile can be verified on the emulator. If the available observations cannot distinguish dismissal from a backgrounded dialog, screen lock, or unrelated window, the case cannot qualify for recovery.
+
+## Dismissal
+
+`anr dismiss --dir DIR` requires explicit `--serial` and a new directory under the [artifact file rules](diagnostics.md). Use the original ADB server and transport throughout. Recovery requires exclusive use of the emulator during the operation. Other automation or manual input can change the foreground UI between observation and tap.
+
+1. Read a fresh hierarchy and look for a unique supported dialog and a unique enabled, visible dismissal control. Require valid bounds on the expected display. Do not act on an unknown or ambiguous target.
+2. Immediately before acting, revalidate the device, transport, foreground context, dialog identity, control, and bounds against a new observation. If the target or control changed, stop without input. Publish the exact revalidated XML as `hierarchy-before.xml` before sending input. An evidence write failure blocks input. If more than one second elapses between receiving the revalidated observation and dispatching input, stop with a stale-evidence error before input. If no action is taken, preserve the latest usable hierarchy there when available.
+3. Send one tap using the revalidated bounds and original transport. Do not reuse coordinates from a prior run or retry an uncertain tap. An uncertain tap result is `unverified`.
+4. Verify with fresh observations on the same transport. Use up to three observations, at least 250 ms apart, within a 10-second verification budget and the command deadline. Validate a complete, nonempty hierarchy and the profile's foreground window conditions. Treat a locked screen, unexpected window, or ambiguous view as insufficient. Publish the observation supporting the final decision as `hierarchy-after.xml`, or keep the latest usable post-action hierarchy when the result is unverified. A missing or unwritable verification artifact rules out `dismissed` and `still_present`.
+
+| Status | Condition |
 | --- | --- |
-| `anr detect` | Read the UI hierarchy and report evidence of a visible ANR dialog |
-| `anr dismiss` | Dismiss a supported dialog and verify that it is gone |
+| `dismissed` | Fresh, saved evidence shows the expected post-dismissal window context with no target dialog visible |
+| `still_present` | The final observation is usable, saved, and still shows the same target dialog after the verification checks |
+| `unverified` | Input was attempted, but execution, verification, or post-action evidence could not establish either outcome |
+| `unsupported` | An ANR is visible but its profile, window, or control is unsupported, ambiguous, or changed before input |
+| `not_detected` | A usable pre-action observation shows no visible ANR |
 
-## Dismissal steps
+Before input, use the CLI error contract for selection, ADB, unusable or stale hierarchy, or evidence write failures. After reserving the directory, write `result.json` using the shared artifact file rules. Include `schema_version`, `serial`, `status`, `action_attempted`, an `evidence` object with relative `before` and `after` paths when published, and an `error` object when applicable. If result publication fails, report an I/O error via the CLI. Use `unverified` after input and `error` before input. Keep any preceding failure in the diagnostic details. Preserve published files. Report cancellation or command deadlines using the [CLI exit code precedence](cli.md).
 
-1. Require an explicit `--serial`. Read a fresh UI hierarchy from the selected emulator and identify the current dialog and dismissal action.
-2. Preserve the pre-action hierarchy and act only when the dialog and dismissal control are unambiguous. Start with one reproduced Pixel Launcher or System UI case on a documented emulator image and locale.
-3. Read a fresh, valid hierarchy to check that the dialog is gone. Limit the number of checks and honor the deadline and cancellation.
+Dismissal confirms disappearance of the observed dialog. Keep the original application and CI test outcomes and record recovery separately.
 
-Report detection as indeterminate if the hierarchy cannot be obtained or parsed. During dismissal, the same failure before the action blocks the action. After the action, failure to obtain usable verification evidence means the outcome is unverified. If a fresh, usable hierarchy still shows the dialog, report that it remains open. Keep the available evidence in each case.
+Test sanitized fixtures for normal and supported UI, unsupported apps, invalid or stale XML, foreground changes, ambiguous controls, transport changes, evidence write failures, still-visible dialogs, timeouts, and cancellation. Verify the recovery profile separately on its documented emulator.
 
-A successful result confirms only that the observed dialog disappeared. Preserve the original test result in CI and record the recovery result separately. General app termination, crash-dialog handling, and test retries are out of scope.
-
-## Tests
-
-Keep sample UI hierarchies in `internal/anr/testdata/`. Cover:
-
-- A normal window and the validated app and locale combination.
-- Unsupported apps and stale or ambiguous controls.
-- Invalid XML and ADB errors.
-- A dialog that stays open, a timeout, and cancellation during verification.
-
-See the [Android ANR guide](https://developer.android.com/topic/performance/issues/anr), [Appium research](../research/appium.md) and [maestro-playground research](../research/maestro.md).
+See the [Android ANR guide](https://developer.android.com/topic/performance/issues/anr) and [Appium research](../research/appium.md).

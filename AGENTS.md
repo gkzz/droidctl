@@ -22,4 +22,14 @@ droidctl is a Go CLI for Android device and emulator management, diagnostics, an
 
 - Follow the [v0.1.0 scope](docs/roadmap.md). Adapters, plugin management, and distributed device management require a separate request.
 - Keep changes within droidctl. Use Appium, kubectl, and maestro-playground as references.
-- Obtain explicit authorization before pushing commits, publishing repositories, or creating public releases.
+
+## Security and verification
+
+- Keep secrets, personal data, and unsanitized diagnostics out of Git. Use synthetic or sanitized fixtures and obtain explicit authorization before uploading any diagnostic evidence.
+- Require explicit recovery. Keep device or server resets, app termination, and helper installation out of diagnostic workflows. Treat incomplete evidence as unknown.
+- Distinguish proposed, implemented, and verified behavior. Record the Android image, build, locale, and device configuration for emulator tests. Claim device verification only after running it.
+
+## Git workflow
+
+- Preserve existing user changes and keep pull requests focused.
+- Obtain explicit authorization before pushing, opening or merging pull requests, rewriting remote history, creating release tags, or publishing repositories and releases.

@@ -2,21 +2,19 @@
 
 Status: Proposed for v0.1.0
 
-Use the [ADB client](adb.md) in `internal/device/`.
+Use the [ADB client](adb.md) in `internal/device/`. Device listing reports every row and its connection state, including offline and unauthorized devices. Device information is planned for v0.2.0.
 
-- `device list` shows all devices, including offline and unauthorized ones.
-- Starting in v0.2.0, `device info` shows the selected device's serial, connection state, and available properties.
+| Situation | Detect and collect | Dismiss |
+| --- | --- | --- |
+| Explicit serial matching a device in ADB state `device` | Select that device | Select that device |
+| Explicit unknown serial or unusable state | Selection error | Selection error |
+| No serial and exactly one device in state `device` | Select that device | Missing argument |
+| No serial and exactly one offline, unauthorized, or otherwise unusable device | Selection error | Missing argument |
+| No serial and zero devices | Selection error | Missing argument |
+| No serial and multiple devices in any combination of states | Ambiguity error | Missing argument |
 
-| Situation | Behavior |
-| --- | --- |
-| The user gives a known serial | Select that device |
-| The user gives an unknown serial | Report an error |
-| One device and no serial | Select that device |
-| No devices | Report that no device is available |
-| More than one device and no serial | Ask the user to choose with `--serial` |
+Selection is non-interactive. For ambiguity, report every listed serial and direct the caller to `--serial`. Use exit 2 and perform no device-scoped operations after a selection error. Report an unusable device's state. Treat discovery execution or parse failures as execution errors.
 
-Dismissal requires an explicit serial even when only one device is connected.
+Pin the selected serial and ADB server for the whole command. For diagnostics collection and dismissal, also require the transport ID from the original discovery. Stop if the original transport disconnects, becomes unusable, or can no longer be identified on the original server. A device with the same serial and a different transport ID is a different target. For dismissal, revalidate the original transport on the same server before sending input. If the target disconnects, becomes unusable, or its transport changes, stop recovery. Never fall back to another device or reconnect automatically.
 
-Report the connection state if the selected device is unusable. Use the same serial for later operations.
-
-Test empty lists, one usable target, several devices, exact serial selection, missing serials, offline and unauthorized targets, and ADB failures.
+Test empty lists, mixed-state ambiguity, exact serial matching, missing serials, disconnects, changed transports, and failed discovery.
