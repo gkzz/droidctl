@@ -15,7 +15,7 @@ go build ./cmd/droidctl
 ./droidctl version --output json
 ```
 
-On Windows, run `./droidctl.exe`. See [CONTRIBUTING.md](CONTRIBUTING.md) for build and test environments.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for build and test environments.
 
 ## v0.1.0 focus
 

@@ -4,7 +4,7 @@ Read the [architecture and specifications](docs/README.md) before changing CLI b
 
 ## Build and test environments
 
-Use Go 1.27.4 or newer. CI builds the bootstrap and runs unit tests, CLI integration tests, and vet on GitHub-hosted Linux (`ubuntu-24.04`), macOS (`macos-15`), and Windows (`windows-2025`). Race detection and lint run on Linux. A cgo-compatible C compiler is required for race detection.
+Use Go 1.27.4 or newer. CI builds the bootstrap and runs unit tests, CLI integration tests, and vet on GitHub-hosted Ubuntu (`ubuntu-24.04`) and macOS (`macos-15`). Race detection and lint run on Linux. A cgo-compatible C compiler is required for race detection.
 
 The bootstrap tests build and run the CLI without Platform-Tools, an Android device, or an emulator. Android behavior and release binaries are outside these checks.
 
