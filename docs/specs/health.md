@@ -1,6 +1,6 @@
 # Health checks
 
-Status: Proposed for v0.1.0
+Status: Proposed for v0.2.0
 
 `internal/health/` backs two commands:
 

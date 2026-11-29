@@ -7,14 +7,12 @@ Parse arguments and format output in `internal/cli/`. Call it from `cmd/droidctl
 | Command | Purpose | Side effect |
 | --- | --- | --- |
 | `version` | Report the build version | None |
-| `doctor` | Check host prerequisites | None intended |
 | `device list` | List devices and connection states | None intended |
-| `device info` | Inspect the selected device | None intended |
-| `health check` | Evaluate readiness once | None intended |
-| `health wait` | Poll for readiness until the deadline | None intended |
 | `diagnostics collect --dir DIR` | Capture diagnostic artifacts | Writes local files |
 | `anr detect` | Inspect the UI for ANR dialogs | None intended |
-| `anr dismiss` | Dismiss a supported ANR dialog | Changes device UI state |
+| `anr dismiss` | Dismiss a supported ANR dialog on the explicitly selected device and verify the outcome | Changes device UI state |
+
+`doctor`, `device info`, `health check`, and `health wait` are planned for v0.2.0.
 
 ## Common flags
 

@@ -1,6 +1,6 @@
 # Doctor
 
-Status: Proposed for v0.1.0
+Status: Proposed for v0.2.0
 
 `droidctl doctor` runs host checks in `internal/doctor/` and reports:
 
