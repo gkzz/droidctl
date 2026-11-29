@@ -1,8 +1,18 @@
 # CLI
 
-Status: Proposed for v0.1.0
+Status: Help and version implemented. Android commands are proposed for v0.1.0.
 
 Parse arguments and render results in `internal/cli/`. Wire dependencies in `cmd/droidctl/main.go`.
+
+## Bootstrap commands
+
+Run `droidctl`, `droidctl help`, or `droidctl --help` for root help. Use `droidctl help version` or `droidctl version --help` for version help. `-h` is an alias for `--help`. Help writes plain text to stdout and exits 0.
+
+`droidctl version` prints `droidctl version VERSION` followed by a newline. It uses the embedded Go module version when present and falls back to `devel` when the build has no module version. Version JSON contains `schema_version`, `status`, and `version`.
+
+Specify `--output text|json` or `--output=text|json` before or after the command. The last valid occurrence selects the format. Any missing or invalid value produces a text usage error on stderr and exits 2. A standalone `--` ends option parsing. Unknown commands, flags, extra arguments, and invalid help topics return 2 even when a help flag is present. In JSON mode those errors use `status: "error"` and `error.code: "invalid_arguments"`. A stdout write failure returns 3 and reports the failure on stderr.
+
+## Command results
 
 | Command | Result fields in JSON | Status and exit code |
 | --- | --- | --- |
@@ -35,6 +45,8 @@ Default to text. A recognized `--output json` request gets one JSON object on st
 Every JSON object includes integer `schema_version` (1) and string `status`. Report `serial` once selected. Omit unavailable observations and paths, including `anr` for an indeterminate observation. An operational error includes an `error` object with a stable string `code` and a human-readable `message`. Use `status: "error"` for failures outside the command-specific result states. Error codes include `invalid_arguments`, `no_devices`, `ambiguous_device`, `unknown_serial`, `unusable_device`, `directory_exists`, `adb_failed`, `io_failed`, `hierarchy_unavailable`, `hierarchy_invalid`, `stale_evidence`, `partial_collection`, `verification_failed`, `timeout`, and `cancelled`. Ambiguity errors also include a sorted `error.serials` array. Callers should branch on status, error code, or exit code. Logs, warnings, usage errors in text mode, and verbose output go to stderr.
 
 ## Configuration
+
+The bootstrap accepts `--output`. Android-specific flags become available with their commands.
 
 | Flag | Precedence and defaults |
 | --- | --- |

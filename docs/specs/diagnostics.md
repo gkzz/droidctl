@@ -33,4 +33,8 @@ Publish `manifest.json` using the same file rules and report the result through 
 
 Artifacts can contain credentials or personal data. Keep them local, and exclude their contents from application logs and command result summaries. The caller controls any subsequent sharing.
 
+## Testing
+
 Test binary preservation, partial collection, bounds, invalid and unwritable destinations, concurrent collisions, symlinks, writer failures, and cancellation. Test missing transport IDs, disconnects during capture, and a replacement device with the same serial. Verify that all device commands use the original transport ID and that the manifest retains previously published artifacts.
+
+Test manifest publication failures independently of artifact collection failures. Exercise a manifest failure after all artifacts were published and verify that the CLI retains the artifact outcomes, omits the manifest path, and reports an I/O error.

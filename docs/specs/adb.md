@@ -19,3 +19,11 @@ Create a unique, exclusively reserved temporary directory under a fixed device l
 ADB may start its local server as part of a normal invocation. droidctl never requests a server restart or reconnect, reboots a device, force-stops an app, installs helper APKs, or offers a generic shell command. Only explicit dismissal can send UI input. Device property and readiness APIs belong to later releases. Pass the context through each operation and never retry a tap, including after an uncertain process result.
 
 Test exact argument vectors, validation of shell inputs, binary output, temporary path collisions, cleanup, and subprocess failures with a fake runner. See [Appium research](../research/appium.md) and the [ADB decision](../adr/0002-wrap-adb-executable.md).
+
+## Server continuity
+
+The [transport implementation at `5d4eaef`](https://android.googlesource.com/platform/packages/modules/adb/+/5d4eaefccd869256cebf78a8b3f71bf2d9c2e6c1/transport.cpp#284) allocates transport IDs from a process-local counter starting at 1. A restarted server can reuse an ID. A matching transport ID and serial alone therefore cannot establish continuity across server instances.
+
+The [client implementation at `1cf2f01`](https://android.googlesource.com/platform/packages/modules/adb/+/1cf2f017d312f73b3dc53bda85ef2610e35a80e9/client/adb_client.cpp#332), resolved from upstream `main`, handles an incompatible server version by killing the server and returning to its startup path. Invoking the `adb` executable can therefore restart a server even when droidctl never issues `kill-server`.
+
+Both source files are licensed under Apache-2.0. These are upstream source findings. Validation against supported Platform-Tools builds and the server continuity design remain follow-up work.

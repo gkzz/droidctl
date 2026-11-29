@@ -20,14 +20,11 @@ Doctor, Device Info, Health Check, and Health Wait move to v0.2.0 so v0.1.0 can 
 6. Implement explicit recovery and verify pre-action and post-action evidence on the documented emulator.
 7. Prepare binary distribution with GoReleaser and verify supported targets.
 
-Check project name availability. Record the Go version and supported operating systems during bootstrap. Pin upstream reference commits and check their licenses before reuse.
+Check project name availability. See [CONTRIBUTING.md](../CONTRIBUTING.md) for the Go version and bootstrap environments. Pin upstream reference commits and check their licenses before reuse.
 
 ## Notes for future PRs
 
-Use these open questions as a guide when building each feature. They do not need answers before PR #1 can merge.
-
-- **ADB client** — What happens if the configured ADB client and the running server use different versions?
-- **ANR recovery** — How recent is the UI hierarchy when droidctl taps? Consider the time it takes to capture, transfer, and save it.
+Before implementing Android commands, review the [ADB server continuity risks](specs/adb.md#server-continuity). The [ANR specification](specs/anr.md#testing) tracks transport pinning for detection and emulator validation of evidence freshness. The [diagnostics specification](specs/diagnostics.md#testing) tracks independent manifest publication failure tests.
 
 ## v0.1.0 release checklist
 

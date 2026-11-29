@@ -22,7 +22,7 @@ flowchart LR
 | `internal/health/` | Check Android readiness and wait for it |
 | `internal/diagnostics/` | Collect and save device artifacts |
 | `internal/anr/` | Detect supported dialogs and verify explicit recovery |
-| `tests/integration/` | Exercise the CLI with a fake ADB executable |
+| `tests/integration/` | Exercise the built CLI and use a fake ADB executable for future Android workflows |
 
 The ADB client calls the process runner through a small interface. Each feature defines the device operations it needs and uses fakes in tests. Pass the command context through each layer so deadlines and cancellation also stop processes and polling.
 

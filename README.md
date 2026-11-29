@@ -2,7 +2,20 @@
 
 Manage, diagnose, and recover Android devices.
 
-droidctl is a proposed Go CLI for Android devices and emulators in local and CI environments. The first release will provide a single droidctl binary and use Android SDK Platform-Tools for `adb`.
+droidctl is a Go CLI for Android devices and emulators in local and CI environments. The first release will provide a single droidctl binary and use Android SDK Platform-Tools for `adb`.
+
+## Build and run
+
+Go 1.27.4 or newer is required. The bootstrap provides help and version commands.
+
+```sh
+go build ./cmd/droidctl
+./droidctl --help
+./droidctl version
+./droidctl version --output json
+```
+
+On Windows, run `./droidctl.exe`. See [CONTRIBUTING.md](CONTRIBUTING.md) for build and test environments.
 
 ## v0.1.0 focus
 
@@ -25,7 +38,7 @@ droidctl --serial emulator-5554 anr dismiss --dir ./recovery
 
 Run diagnostics before the CI job stops the emulator. Keep the failed test result and record the dismissal outcome separately.
 
-The CLI is in the design stage. See the [documentation](docs/README.md) for the v0.1.0 specification and implementation plan.
+See the [documentation](docs/README.md) for the v0.1.0 specification and implementation plan.
 
 ## License
 

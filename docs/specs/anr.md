@@ -29,6 +29,10 @@ Before input, use the CLI error contract for selection, ADB, unusable or stale h
 
 Dismissal confirms disappearance of the observed dialog. Keep the original application and CI test outcomes and record recovery separately.
 
+## Testing
+
 Test sanitized fixtures for normal and supported UI, unsupported apps, invalid or stale XML, foreground changes, ambiguous controls, transport changes, evidence write failures, still-visible dialogs, timeouts, and cancellation. Verify the recovery profile separately on its documented emulator.
 
 See the [Android ANR guide](https://developer.android.com/topic/performance/issues/anr) and [Appium research](../research/appium.md).
+
+Evaluate pinning the original ADB server and transport for `anr detect`, as already specified for collection and dismissal. On the validation emulator, measure hierarchy capture, transfer, evidence publication, and input dispatch separately. Use those timings to check that the freshness rule covers delays before and after the hierarchy reaches the host.
