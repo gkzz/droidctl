@@ -1,0 +1,15 @@
+# Documentation
+
+- [Architecture](architecture.md)
+- [Roadmap and release checklist](roadmap.md)
+- [CLI](specs/cli.md)
+- [Executor](specs/executor.md)
+- [ADB](specs/adb.md)
+- [Device selection](specs/device.md)
+- [Doctor](specs/doctor.md)
+- [Health checks](specs/health.md)
+- [Diagnostics](specs/diagnostics.md)
+- [ANR detection and recovery](specs/anr.md)
+- [Extensions](extensions/README.md)
+- [Research](research/README.md)
+- [Architecture decisions](adr/README.md)
