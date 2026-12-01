@@ -2,9 +2,12 @@
 
 ## Setup
 
-Use Linux or macOS on x64 or arm64 with Git, Make, mise, and a C compiler for the race detector. Install mise 2026.11.8 for parity with CI. Use the [mise releases](https://github.com/jdx/mise/releases/tag/v2026.11.8) to download it and verify the published digest. GitHub CLI is needed to regenerate or verify the Actions lockfile.
+- Use Linux or macOS on x64 or arm64.
+- Install Git, Make, and a C compiler for the Go race detector.
+- Download [mise 2026.11.8](https://github.com/jdx/mise/releases/tag/v2026.11.8) and check its published digest. Continuous integration (CI) uses the same version.
+- Install the GitHub command-line tool if you need to regenerate or verify the Actions lockfile.
 
-`go.mod` declares Go 1.27.0 as the minimum supported version. Daily development and CI use Go 1.27.4 and golangci-lint 2.14.0 from `.config/mise/config.toml`. The generated mise lockfile records the download URLs and checksums for each configured platform. `GOTOOLCHAIN=local` keeps Go from silently switching toolchains during mise tasks.
+`go.mod` requires Go 1.27.0 or later. Daily development and CI use Go 1.27.4 and golangci-lint 2.14.0. The same mise config pins Node.js and pnpm for documentation checks. The generated mise lockfile records the download URLs and checksums for each configured platform. `GOTOOLCHAIN=local` keeps Go from silently switching toolchains during mise tasks.
 
 Run these commands from the repository root after reviewing the mise config:
 
@@ -16,7 +19,7 @@ make versions
 make check
 ```
 
-`make install` previews the locked tool installation and lists the Go module download. `make install-apply` runs the locked install and downloads the Go modules.
+`make install` previews tool installation and lists the dependency commands. `make install-apply` installs the pinned tools and downloads Go modules and textlint dependencies. It runs `pnpm install --frozen-lockfile` to use the versions in `pnpm-lock.yaml`.
 
 ## Commands
 
@@ -24,9 +27,9 @@ make check
 | --- | --- |
 | `make help` | List Make targets. |
 | `make install` | Preview installation. |
-| `make install-apply` | Install locked tools and download Go modules. |
+| `make install-apply` | Install locked tools and dependencies. |
 | `make tasks` | List mise tasks. |
-| `make versions` | Show mise, Go, and golangci-lint versions. |
+| `make versions` | Show mise, Go, golangci-lint, Node.js, and pnpm versions. |
 | `make go-fmt` | Format Go files with gofmt. |
 | `make go-lint` | List unformatted files and run golangci-lint. |
 | `make go-vet` | Run the standard Go vet checks. |
@@ -34,11 +37,14 @@ make check
 | `make go-test-race` | Run Go tests with cgo and the race detector. |
 | `make go-build` | Check that all Go packages build. |
 | `make go-audit` | Build govulncheck v1.10.0 in a temporary directory and scan reachable known vulnerabilities. |
-| `make lint` | Run formatting checks, golangci-lint, and Go vet. |
+| `make docs-lint` | Check English Markdown with textlint. |
+| `make lint` | Run Go formatting checks, golangci-lint, Go vet, and textlint. |
 | `make test` | Run Go tests. |
 | `make check` | Run lint, tests, race detection, and build. |
 
-golangci-lint runs errcheck, govet, staticcheck's SA checks, and unused. CI also runs `go vet ./...` directly to satisfy the release checklist using the Go toolchain's standard analyzer selection. The vulnerability scan runs separately because it consults the Go vulnerability database. Exit status 3 from govulncheck indicates a finding. Installation failures and other scan errors fail the job with their own output.
+golangci-lint runs errcheck, govet, staticcheck's SA checks, and unused. CI also runs `go vet ./...` directly to run the standard Go analyzers required by the release checklist. The vulnerability scan runs separately because it consults the Go vulnerability database. Exit status 3 from govulncheck indicates a finding. Installation failures and other scan errors fail the job with their own output.
+
+Run `make docs-lint` for documentation changes. See the [writing guide](writing.md#check-documentation-with-textlint) for rule details and how to fix findings.
 
 ## GitHub Actions
 
@@ -57,10 +63,11 @@ The toolchain was verified locally on Linux x64. macOS is configured in CI. Reco
 
 ## Dependency updates
 
-Renovate inherits the [shared base, Actions lock, and Go presets](https://github.com/gkzz/renovate-config). Go module updates request `go mod tidy` and include indirect dependencies while suppressing indirect major updates and standalone updates to the minimum Go directive. Review any changes to the Go minimum pulled in by dependency updates.
+Renovate inherits the [shared base, Actions lock, and Go presets](https://github.com/gkzz/renovate-config). Go module updates request `go mod tidy` and include indirect dependencies. Renovate skips major updates to indirect dependencies and standalone changes to the `go` directive. Review changes to the required Go version that come with dependency updates.
 
-- For Go or golangci-lint updates, confirm that the linter supports the selected Go release series. Run `mise lock`, `make install-apply`, `make versions`, and `make check`. Test the declared Go minimum separately if it changes. Check the new Go patch with `make go-audit`.
-- Renovate groups the mise minimum, the CI version, and the four release archive digests in a single update. Review the digests against the upstream release and check installation on Linux and macOS.
+- For textlint dependency updates, refresh `pnpm-lock.yaml` and run `make install-apply` and `make docs-lint`. Run `mise lock` when Node.js or pnpm pins change.
+- For Go or golangci-lint updates, confirm that the linter supports the selected Go release series. Run `mise lock`, `make install-apply`, `make versions`, and `make check`. If the Go version in `go.mod` changes, test with that version as well. Check the new Go patch with `make go-audit`.
+- Renovate groups the required mise version, the CI version, and the four release archive digests in a single update. Review the digests against the upstream release and check installation on Linux and macOS.
 - Renovate can update the mise lockfile if its server allows mise execution. If lockfile regeneration was skipped, regenerate with `mise lock` and include the result with the pins.
 - Renovate's GitHub Actions manager regenerates `actions.lock` for tracked workflow updates on supported deployments. Confirm the updated refs and resolved commits in the first dependency PR. Review the extension version in both the workflow and the Renovate constraint when it changes.
 

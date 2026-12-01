@@ -2,11 +2,13 @@
 
 Status: Proposed for v0.1.0
 
-ANR means “application not responding.” Android can raise ANRs without displaying a dialog. `anr detect` examines the current foreground UI and reports `detected`, `not_detected`, or `indeterminate`. Report `indeterminate` when the hierarchy is missing, invalid, or insufficient to assess the visible UI. A recognizable ANR may be detected even when it is outside the recovery profile.
+ANR means “application not responding.” Android can raise ANRs without displaying a dialog. `anr detect` examines the current foreground UI and reports `detected`, `not_detected`, or `indeterminate`. Report `indeterminate` when the hierarchy is missing, invalid, or insufficient to assess the visible UI. Detection can recognize an ANR outside the recovery profile.
 
 ## Recovery profile
 
-Start with one reproduced case. Use the [reported Pixel Launcher failure](../research/maestro.md#first-validation-candidate) as the first validation candidate. Record the exact emulator image/build, app, locale, display configuration, ANR and control signatures, and observable before and after window states. Enable dismissal only after this profile can be verified on the emulator. If the available observations cannot distinguish dismissal from a backgrounded dialog, screen lock, or unrelated window, the case cannot qualify for recovery.
+Start with one reproduced case. Use the [reported Pixel Launcher failure](../research/maestro.md#first-validation-candidate) as the first validation candidate. Record the exact emulator image/build, app, locale, display configuration, ANR and control signatures, and observable before and after window states.
+
+Enable dismissal only after this profile can be verified on the emulator. If the available observations cannot distinguish dismissal from a backgrounded dialog, screen lock, or unrelated window, the case cannot qualify for recovery.
 
 ## Dismissal
 
@@ -15,7 +17,7 @@ Start with one reproduced case. Use the [reported Pixel Launcher failure](../res
 1. Read a fresh hierarchy and look for a unique supported dialog and a unique enabled, visible dismissal control. Require valid bounds on the expected display. Do not act on an unknown or ambiguous target.
 2. Immediately before acting, revalidate the device, transport, foreground context, dialog identity, control, and bounds against a new observation. If the target or control changed, stop without input. Publish the exact revalidated XML as `hierarchy-before.xml` before sending input. An evidence write failure blocks input. If more than one second elapses between receiving the revalidated observation and dispatching input, stop with a stale-evidence error before input. If no action is taken, preserve the latest usable hierarchy there when available.
 3. Send one tap using the revalidated bounds and original transport. Do not reuse coordinates from a prior run or retry an uncertain tap. An uncertain tap result is `unverified`.
-4. Verify with fresh observations on the same transport. Use up to three observations, at least 250 ms apart, within a 10-second verification budget and the command deadline. Validate a complete, nonempty hierarchy and the profile's foreground window conditions. Treat a locked screen, unexpected window, or ambiguous view as insufficient. Publish the observation supporting the final decision as `hierarchy-after.xml`, or keep the latest usable post-action hierarchy when the result is unverified. A missing or unwritable verification artifact rules out `dismissed` and `still_present`.
+4. Verify with fresh observations on the same transport. Use up to three observations, at least 250 ms apart, within a 10-second verification budget and the command deadline. Check that the hierarchy is complete and nonempty and that the foreground window meets the profile conditions. Treat a locked screen, unexpected window, or ambiguous view as insufficient. Publish the observation supporting the final decision as `hierarchy-after.xml`, or keep the latest usable post-action hierarchy when the result is unverified. A missing or unwritable verification artifact rules out `dismissed` and `still_present`.
 
 | Status | Condition |
 | --- | --- |
@@ -25,7 +27,11 @@ Start with one reproduced case. Use the [reported Pixel Launcher failure](../res
 | `unsupported` | An ANR is visible but its profile, window, or control is unsupported, ambiguous, or changed before input |
 | `not_detected` | A usable pre-action observation shows no visible ANR |
 
-Before input, use the CLI error contract for selection, ADB, unusable or stale hierarchy, or evidence write failures. After reserving the directory, write `result.json` using the shared artifact file rules. Include `schema_version`, `serial`, `status`, `action_attempted`, an `evidence` object with relative `before` and `after` paths when published, and an `error` object when applicable. If result publication fails, report an I/O error via the CLI. Use `unverified` after input and `error` before input. Keep any preceding failure in the diagnostic details. Preserve published files. Report cancellation or command deadlines using the [CLI exit code precedence](cli.md).
+Before input, use the CLI error contract for selection, ADB, unusable or stale hierarchy, or evidence write failures.
+
+After reserving the directory, write `result.json` using the shared artifact file rules. Include `schema_version`, `serial`, `status`, `action_attempted`, an `evidence` object with relative `before` and `after` paths when published, and an `error` object when applicable.
+
+If result publication fails, report an I/O error via the CLI. Use `unverified` after input and `error` before input. Keep any preceding failure in the diagnostic details. Preserve published files. Report cancellation or command deadlines using the [CLI exit code precedence](cli.md).
 
 Dismissal confirms disappearance of the observed dialog. Keep the original application and CI test outcomes and record recovery separately.
 
