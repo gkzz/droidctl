@@ -16,7 +16,15 @@ pnpm = "12.21.0"
 
 [tasks.install-deps]
 description = "Install Go and documentation dependencies"
-run = ["go mod download", "pnpm install --frozen-lockfile"]
+depends = ["install-go-deps", "install-docs-deps"]
+
+[tasks.install-go-deps]
+description = "Download Go modules"
+run = "go mod download"
+
+[tasks.install-docs-deps]
+description = "Install documentation dependencies from the pnpm lockfile"
+run = "pnpm install --frozen-lockfile"
 
 [tasks.versions]
 description = "Show the development tool versions"

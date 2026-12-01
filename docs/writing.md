@@ -31,13 +31,13 @@ Check specifications and examples against the implementation and tests. State wh
 
 ## Check documentation with textlint
 
-Follow the [development setup](development.md#setup) to install the pinned tools and dependencies. Run this command from the repository root:
+Follow the [documentation setup](development.md#set-up-documentation-tools). Then run this command from the repository root:
 
 ```sh
 make docs-lint
 ```
 
-This checks English prose in `README.md`, `AGENTS.md`, and Markdown under `docs/` and `.agents/skills/`. The rules live in [the textlint configuration](../.config/textlint/.textlintrc.json).
+Textlint checks writing style in `README.md`, `AGENTS.md`, and Markdown under `docs/` and `.agents/skills/`. Reviewers check technical accuracy, English usage, and source code comments. The rules live in [the textlint configuration](../.config/textlint/.textlintrc.json).
 
 - `en-max-word-count` flags sentences with more than 35 words.
 - `write-good` flags repeated words, wordy phrases, and clichés. It allows passive voice and skips checks such as those for adverbs and vague words.
