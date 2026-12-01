@@ -16,6 +16,7 @@ func TestSelect(t *testing.T) {
 	}{
 		{"none", nil, "", false, Device{}},
 		{"ready", []Device{ready}, "", false, ready},
+		{"no serial", []Device{{State: "device", TransportID: 9}}, "", false, Device{}},
 		{"offline", []Device{offline}, "", false, Device{}},
 		{"unauthorized", []Device{unauthorized}, "c", false, Device{}},
 		{"mixed", []Device{ready, offline}, "", false, Device{}},

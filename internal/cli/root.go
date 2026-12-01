@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/gkzz/droidctl/internal/device"
@@ -95,7 +96,7 @@ func runList(ctx context.Context, args []string, stdout, stderr io.Writer, list 
 	defer cancel()
 	devices, warning, err := list(ctx, config)
 	if warning != "" {
-		_, _ = fmt.Fprintln(stderr, warning)
+		_, _ = fmt.Fprintln(stderr, strings.TrimSuffix(warning, "\n"))
 	}
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
@@ -135,6 +136,9 @@ func fail(stdout, stderr io.Writer, asJSON bool, status int, code string, err er
 func writeJSON(stdout, stderr io.Writer, value response, status int) int {
 	if err := json.NewEncoder(stdout).Encode(value); err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
+		if status == 124 || status == 130 {
+			return status
+		}
 		return 3
 	}
 	return status

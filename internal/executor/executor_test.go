@@ -102,3 +102,55 @@ func TestLaunchFailure(t *testing.T) {
 		t.Fatalf("result = %+v, err = %v", result, err)
 	}
 }
+
+func TestStreamBytes(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	result, err := Run(t.Context(), Request{
+		Path: os.Args[0], Args: []string{"-test.run=^TestProcessHelper$", "--", "streams", "payload"},
+		Env: append(os.Environ(), "DROIDCTL_TEST_HELPER=1"), Limit: 64,
+		Stdout: &stdout, Stderr: &stderr,
+	})
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || result.ExitCode != 7 ||
+		len(result.Stdout) != 0 || len(result.Stderr) != 0 ||
+		!bytes.Equal(stdout.Bytes(), []byte("\x00\xffpayload")) || stderr.String() != "warning" {
+		t.Fatalf("result = %+v, err = %v, streamed stdout = %q, stderr = %q", result, err, &stdout, &stderr)
+	}
+}
+
+func TestCancellationWhileWriterIsBlocked(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	entered, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	defer func() {
+		close(release)
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Run error = %v, want cancellation", err)
+		}
+	}()
+	go func() {
+		_, err := Run(ctx, Request{
+			Path: os.Args[0], Args: []string{"-test.run=^TestProcessHelper$", "--", "write-wait"},
+			Env: append(os.Environ(), "DROIDCTL_TEST_HELPER=1"), Limit: 64,
+			Stdout: writeFunc(func(p []byte) (int, error) {
+				close(entered)
+				<-release
+				return len(p), nil
+			}),
+		})
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("child never reached the writer")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		done <- err
+		t.Fatalf("Run returned with a blocked writer: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+}

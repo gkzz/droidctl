@@ -14,6 +14,8 @@ func TestParseDevices(t *testing.T) {
 		want        []device.Device
 	}{
 		{"empty", header + "\n\n", []device.Device{}},
+		{"no serial", header + "\n(no serial number)     offline usb:1-2 transport_id:9\n",
+			[]device.Device{{State: "offline", TransportID: 9}}},
 		{"mixed", header + "\r\na\tdevice product:test model:test transport_id:12\r\nb offline\r\nc unauthorized transport_id:2\r\nd no permissions (missing udev rules) transport_id:9\r\ne recovery\r\n",
 			[]device.Device{{Serial: "a", State: "device", TransportID: 12}, {Serial: "b", State: "offline"}, {Serial: "c", State: "unauthorized", TransportID: 2}, {Serial: "d", State: "no permissions", TransportID: 9}, {Serial: "e", State: "recovery"}}},
 		{"bad header", "noise\na device", nil},

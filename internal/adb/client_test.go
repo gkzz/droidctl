@@ -28,6 +28,7 @@ func TestClientEndpoint(t *testing.T) {
 		{"port override", "", "5037", "env.example", "5037"},
 		{"both override", "localhost", "5037", "localhost", "5037"},
 		{"invalid port", "", "65536", "", ""},
+		{"invalid host", "wrong\x00.example", "5037", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false

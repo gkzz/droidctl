@@ -34,11 +34,19 @@ func parseDevices(output []byte) ([]device.Device, error) {
 
 func parseRow(line string) (device.Device, error) {
 	fields := strings.Fields(line)
-	if len(fields) < 2 || strings.ContainsFunc(fields[0], unicode.IsControl) || strings.ContainsFunc(fields[1], unicode.IsControl) {
+	if len(fields) < 2 {
 		return device.Device{}, fmt.Errorf("invalid device row")
 	}
-	d := device.Device{Serial: fields[0], State: fields[1]}
-	tail := fields[2:]
+	serial, fields := fields[0], fields[1:]
+	// ADB uses this placeholder for transports with no serial.
+	if len(fields) >= 3 && serial == "(no" && fields[0] == "serial" && fields[1] == "number)" {
+		serial, fields = "", fields[2:]
+	}
+	if strings.ContainsFunc(serial, unicode.IsControl) || strings.ContainsFunc(fields[0], unicode.IsControl) {
+		return device.Device{}, fmt.Errorf("invalid device row")
+	}
+	d := device.Device{Serial: serial, State: fields[0]}
+	tail := fields[1:]
 	if len(tail) > 0 && d.State == "no" && tail[0] == "permissions" {
 		// ADB appends a free-form permissions explanation. Read a trailing transport ID.
 		d.State = "no permissions"

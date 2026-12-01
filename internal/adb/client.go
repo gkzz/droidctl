@@ -26,7 +26,7 @@ func (c Client) List(ctx context.Context) ([]device.Device, string, error) {
 	if err != nil || number == 0 {
 		return nil, "", fmt.Errorf("invalid ADB port %q", port)
 	}
-	if strings.ContainsAny(host, " \t\r\n:/\\") || strings.HasPrefix(host, "-") {
+	if strings.ContainsFunc(host, invalidHostRune) || strings.HasPrefix(host, "-") {
 		return nil, "", fmt.Errorf("invalid ADB host %q (use a DNS name or IPv4 address)", host)
 	}
 	path := c.Path
@@ -37,7 +37,7 @@ func (c Client) List(ctx context.Context) ([]device.Device, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	var env []string
+	env := []string{}
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
 		switch key {
@@ -55,6 +55,10 @@ func (c Client) List(ctx context.Context) ([]device.Device, string, error) {
 	}
 	devices, err := parseDevices(result.Stdout)
 	return devices, string(result.Stderr), err
+}
+
+func invalidHostRune(r rune) bool {
+	return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-')
 }
 
 func endpointValue(option, env, fallback string) string {
