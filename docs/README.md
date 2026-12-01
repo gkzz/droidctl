@@ -1,5 +1,6 @@
 # Documentation
 
+- [Development and CI](development.md)
 - [Architecture](architecture.md)
 - [Roadmap and release checklist](roadmap.md)
 - [CLI](specs/cli.md)

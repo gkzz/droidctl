@@ -14,6 +14,8 @@ droidctl is a Go CLI for Android device and emulator management, diagnostics, an
 
 ## Testing
 
+- Use the shared [development commands](docs/development.md). Run `make check` for lint, tests, race detection, and build.
+
 - Use Go's testing package, table-driven cases, and fakes for external dependencies.
 - Keep unit tests independent of Android hardware. Separate CLI integration tests from emulator-dependent tests.
 - Cover subprocess failures, cancellation, timeouts, and ambiguous device selection.

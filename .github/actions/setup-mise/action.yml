@@ -1,0 +1,39 @@
+name: Set up mise
+description: Install the pinned mise archive after verifying its SHA-256 digest
+runs:
+  using: composite
+  steps:
+    - name: Install mise
+      shell: bash
+      env:
+        MISE_VERSION: "2026.11.8"
+        # mise v2026.11.8 mise-linux-x64
+        MISE_SHA256_LINUX_X64: "dfe43dca5b1ae781c39d50458094a5e28b3d4d8a74c52ae5a543f359d9ec2563"
+        # mise v2026.11.8 mise-linux-arm64
+        MISE_SHA256_LINUX_ARM64: "41774b303106d591007adeb9fb48b8f7a4054a1dbf992adb1371278d27ef4293"
+        # mise v2026.11.8 mise-macos-x64
+        MISE_SHA256_MACOS_X64: "ea45bd5092eb7d298873201951ff47529811c6c743572519acace0ad57e3b9e8"
+        # mise v2026.11.8 mise-macos-arm64
+        MISE_SHA256_MACOS_ARM64: "aadde457a974b210b9f977d5a6c36a227e51abbb4bf9db83262defd1f8b7b796"
+      run: |
+        set -euo pipefail
+        case "$(uname -s):$(uname -m)" in
+          Linux:x86_64) platform=linux-x64; digest="$MISE_SHA256_LINUX_X64" ;;
+          Linux:aarch64) platform=linux-arm64; digest="$MISE_SHA256_LINUX_ARM64" ;;
+          Darwin:x86_64) platform=macos-x64; digest="$MISE_SHA256_MACOS_X64" ;;
+          Darwin:arm64) platform=macos-arm64; digest="$MISE_SHA256_MACOS_ARM64" ;;
+          *) echo "Unsupported mise platform: $(uname -sm)" >&2; exit 1 ;;
+        esac
+
+        bin_dir="$RUNNER_TEMP/droidctl-mise"
+        mkdir -p "$bin_dir"
+        archive="$bin_dir/mise.tar.xz"
+        curl --fail --silent --show-error --location --retry 3 \
+          --output "$archive" \
+          "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-${platform}.tar.xz"
+        printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 -c -
+        tar -xOf "$archive" mise/bin/mise > "$bin_dir/mise"
+        chmod 755 "$bin_dir/mise"
+        "$bin_dir/mise" --version
+        printf '%s\n' "$bin_dir" >> "$GITHUB_PATH"
+        printf 'MISE_TRUSTED_CONFIG_PATHS=%s/.config/mise\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"

@@ -1,0 +1,82 @@
+min_version = "2026.11.8"
+
+[settings]
+lockfile = true
+lockfile_platforms = ["linux-x64", "linux-arm64", "macos-x64", "macos-arm64"]
+task.run_auto_install = false
+
+[env]
+GOTOOLCHAIN = "local"
+
+[tools]
+go = "1.27.4"
+golangci-lint = "2.14.0"
+
+[tasks.install-deps]
+description = "Download Go module dependencies"
+run = "go mod download"
+
+[tasks.versions]
+description = "Show the development tool versions"
+run = ["mise --version", "go version", "golangci-lint version"]
+
+[tasks.go-fmt]
+description = "Format Go source"
+run = "gofmt -w ."
+
+[tasks.go-lint]
+description = "Check Go formatting and run static analysis"
+run = '''
+set -eu
+unformatted=$(gofmt -l .)
+if [ -n "$unformatted" ]; then
+  printf 'Run make go-fmt to format these files:\n%s\n' "$unformatted" >&2
+  exit 1
+fi
+golangci-lint run --allow-serial-runners ./...
+'''
+
+[tasks.go-vet]
+description = "Run the standard Go vet checks"
+run = "go vet ./..."
+
+[tasks.go-test]
+description = "Run Go tests"
+run = "go test ./..."
+
+[tasks.go-test-race]
+description = "Run Go tests with the race detector"
+run = "CGO_ENABLED=1 go test -race ./..."
+
+[tasks.go-build]
+description = "Build all Go packages"
+run = "go build -o /dev/null ./..."
+
+[tasks.go-audit]
+description = "Scan Go packages for reachable known vulnerabilities"
+run = '''
+set -eu
+bin_dir=$(mktemp -d)
+trap 'rm -rf -- "$bin_dir"' EXIT
+GOBIN="$bin_dir" go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+status=0
+"$bin_dir/govulncheck" ./... || status=$?
+case "$status" in
+  0) ;;
+  3) printf 'govulncheck detected reachable vulnerabilities.\n' >&2 ;;
+  *) printf 'govulncheck could not complete the scan (exit %s).\n' "$status" >&2 ;;
+esac
+exit "$status"
+'''
+
+[tasks.lint]
+description = "Run Go formatting, static analysis, and vet checks"
+depends = ["go-lint", "go-vet"]
+
+[tasks.test]
+description = "Run Go tests"
+depends = ["go-test"]
+
+[tasks.check]
+description = "Run lint, tests, race detection, and build"
+depends = ["lint", "test", "go-test-race", "go-build"]
