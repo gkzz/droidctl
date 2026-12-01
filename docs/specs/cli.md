@@ -26,13 +26,19 @@ The dismissal command also requires `--serial`. See the [ANR specification](anr.
 | 124 | Command deadline exceeded |
 | 130 | SIGINT or explicit cancellation |
 
-Zero follows shell success convention, and 2 follows common CLI usage for invalid invocation. Code 124 follows [POSIX timeout](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/timeout.html), and 130 is the conventional shell status for SIGINT. Codes 1, 3, and 4 let CI distinguish a check finding from an execution failure or an unsuccessful recovery. A command deadline or explicit cancellation takes precedence over an ordinary failure when it ends the operation. Preserve the applicable result state and available evidence. A per-artifact or verification step limit reached while the command remains active is reported under that step's ordinary failure contract.
+Zero follows shell success convention, and 2 follows common CLI usage for invalid invocation. Code 124 follows [POSIX timeout](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/timeout.html), and 130 is the conventional shell status for SIGINT. Codes 1, 3, and 4 let CI distinguish a check finding from an execution failure or an unsuccessful recovery.
+
+A command deadline or explicit cancellation takes precedence over an ordinary failure when it ends the operation. Preserve the applicable result state and available evidence. A per-artifact or verification step limit reached while the command remains active is reported under that step's ordinary failure contract.
 
 ## Output
 
 Default to text. A recognized `--output json` request gets one JSON object on stdout followed by a newline, including on argument, selection, timeout, and execution errors. Explicit help uses plain text. If the output option itself is invalid or stdout cannot be written, report the failure on stderr. A stdout write failure returns 3 unless a command deadline or cancellation already determined the exit code.
 
-Every JSON object includes integer `schema_version` (1) and string `status`. Report `serial` once selected. Omit unavailable observations and paths, including `anr` for an indeterminate observation. An operational error includes an `error` object with a stable string `code` and a human-readable `message`. Use `status: "error"` for failures outside the command-specific result states. Error codes include `invalid_arguments`, `no_devices`, `ambiguous_device`, `unknown_serial`, `unusable_device`, `directory_exists`, `adb_failed`, `io_failed`, `hierarchy_unavailable`, `hierarchy_invalid`, `stale_evidence`, `partial_collection`, `verification_failed`, `timeout`, and `cancelled`. Ambiguity errors also include a sorted `error.serials` array. Callers should branch on status, error code, or exit code. Logs, warnings, usage errors in text mode, and verbose output go to stderr.
+Every JSON object includes integer `schema_version` (1) and string `status`. Report `serial` once selected. Omit unavailable observations and paths, including `anr` for an indeterminate observation.
+
+An operational error includes an `error` object with a stable string `code` and a human-readable `message`. Use `status: "error"` for failures outside the command-specific result states. Error codes include `invalid_arguments`, `no_devices`, `ambiguous_device`, `unknown_serial`, `unusable_device`, `directory_exists`, `adb_failed`, `io_failed`, `hierarchy_unavailable`, `hierarchy_invalid`, `stale_evidence`, `partial_collection`, `verification_failed`, `timeout`, and `cancelled`. Ambiguity errors also include a sorted `error.serials` array.
+
+Callers should branch on status, error code, or exit code. Logs, warnings, usage errors in text mode, and verbose output go to stderr.
 
 ## Configuration
 
@@ -45,6 +51,6 @@ Every JSON object includes integer `schema_version` (1) and string `status`. Rep
 | `--output` | `text` or `json`. |
 | `--verbose` | Enable additional stderr diagnostics. |
 
-Validate the effective server address and port before launching ADB. Pass the resulting host and port explicitly. Remove inherited `ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_ADDRESS`, `ANDROID_ADB_SERVER_PORT`, and `ANDROID_SERIAL` from the child environment. A command deadline covers discovery, subprocesses, file I/O, and verification, with shorter limits where specified. On interruption, stop new work and make a bounded best effort to close resources and report results. Version and help require no ADB access. Commands never prompt or read stdin for decisions.
+Check the effective server address and port before launching ADB. Pass the resulting host and port explicitly. Remove inherited `ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_ADDRESS`, `ANDROID_ADB_SERVER_PORT`, and `ANDROID_SERIAL` from the child environment. A command deadline covers discovery, subprocesses, file I/O, and verification, with shorter limits where specified. On interruption, stop new work and make a bounded best effort to close resources and report results. Version and help require no ADB access. Commands never prompt or read stdin for decisions.
 
 Test flag and configuration precedence, response shapes, stream separation, statuses, and cancellation. See [kubectl research](../research/kubectl.md) for command layout references.

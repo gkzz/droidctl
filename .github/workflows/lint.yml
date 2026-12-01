@@ -36,8 +36,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-mise
-      - name: Install tools and dependencies
-        run: make install-apply
+      - name: Install Go tools and dependencies
+        run: make install-go-apply
       - name: Scan Go packages
         run: make go-audit
 

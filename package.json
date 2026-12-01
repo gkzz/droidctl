@@ -1,0 +1,12 @@
+{
+  "name": "droidctl-docs",
+  "private": true,
+  "scripts": {
+    "lint:docs": "textlint --config .config/textlint/.textlintrc.json README.md AGENTS.md \"docs/**/*.md\" \".agents/skills/**/*.md\""
+  },
+  "devDependencies": {
+    "textlint": "15.8.0",
+    "textlint-rule-en-max-word-count": "2.0.1",
+    "textlint-rule-write-good": "2.0.0"
+  }
+}

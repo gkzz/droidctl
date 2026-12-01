@@ -6,7 +6,7 @@
 
 ## Testing
 
-### on local
+### Local
 
 ### CI
 

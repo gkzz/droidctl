@@ -12,10 +12,13 @@ droidctl is a Go CLI for Android device and emulator management, diagnostics, an
 - Update the feature specification when observable behavior changes. Record significant decisions in [ADRs](docs/adr/README.md).
 - Distinguish upstream findings from proposed droidctl behavior. Verify source commits and licenses before relying on or copying upstream code.
 
+## Documentation
+
+- Follow the [writing guide](docs/writing.md) and use the [docs-writing skill](.agents/skills/docs-writing/SKILL.md) when writing or reviewing documentation.
+
 ## Testing
 
 - Use the shared [development commands](docs/development.md). Run `make check` for lint, tests, race detection, and build.
-
 - Use Go's testing package, table-driven cases, and fakes for external dependencies.
 - Keep unit tests independent of Android hardware. Separate CLI integration tests from emulator-dependent tests.
 - Cover subprocess failures, cancellation, timeouts, and ambiguous device selection.
@@ -27,11 +30,11 @@ droidctl is a Go CLI for Android device and emulator management, diagnostics, an
 
 ## Security and verification
 
-- Keep secrets, personal data, and unsanitized diagnostics out of Git. Use synthetic or sanitized fixtures and obtain explicit authorization before uploading any diagnostic evidence.
+- Keep secrets, personal data, and unsanitized diagnostics out of Git. Use synthetic or sanitized fixtures and get explicit authorization before uploading any diagnostic evidence.
 - Require explicit recovery. Keep device or server resets, app termination, and helper installation out of diagnostic workflows. Treat incomplete evidence as unknown.
 - Distinguish proposed, implemented, and verified behavior. Record the Android image, build, locale, and device configuration for emulator tests. Claim device verification only after running it.
 
 ## Git workflow
 
 - Preserve existing user changes and keep pull requests focused.
-- Obtain explicit authorization before pushing, opening or merging pull requests, rewriting remote history, creating release tags, or publishing repositories and releases.
+- Get explicit authorization before pushing, opening or merging pull requests, rewriting remote history, creating release tags, or publishing repositories and releases.

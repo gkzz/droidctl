@@ -11,14 +11,24 @@ GOTOOLCHAIN = "local"
 [tools]
 go = "1.27.4"
 golangci-lint = "2.14.0"
+node = "24.22.3"
+pnpm = "12.21.0"
 
 [tasks.install-deps]
-description = "Download Go module dependencies"
+description = "Install Go and documentation dependencies"
+depends = ["install-go-deps", "install-docs-deps"]
+
+[tasks.install-go-deps]
+description = "Download Go modules"
 run = "go mod download"
+
+[tasks.install-docs-deps]
+description = "Install documentation dependencies from the pnpm lockfile"
+run = "pnpm install --frozen-lockfile"
 
 [tasks.versions]
 description = "Show the development tool versions"
-run = ["mise --version", "go version", "golangci-lint version"]
+run = ["mise --version", "go version", "golangci-lint version", "node --version", "pnpm --version"]
 
 [tasks.go-fmt]
 description = "Format Go source"
@@ -69,9 +79,13 @@ esac
 exit "$status"
 '''
 
+[tasks.docs-lint]
+description = "Check English documentation with textlint"
+run = "pnpm run lint:docs"
+
 [tasks.lint]
-description = "Run Go formatting, static analysis, and vet checks"
-depends = ["go-lint", "go-vet"]
+description = "Run Go formatting, static analysis, vet, and documentation checks"
+depends = ["go-lint", "go-vet", "docs-lint"]
 
 [tasks.test]
 description = "Run Go tests"

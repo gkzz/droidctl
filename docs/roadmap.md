@@ -13,11 +13,11 @@ Doctor, Device Info, Health Check, and Health Wait move to v0.2.0 so v0.1.0 can 
 ## Implementation order
 
 1. Bootstrap the Go module and CLI with help, version, CI, and lint.
-2. Implement the executor, typed ADB client, device listing, and selection. Test them with fakes.
-3. Validate ANR feasibility on the emulator for the [reported Pixel Launcher case](research/maestro.md#first-validation-candidate). Check dialog and control identification, transport pinning, and verification of disappearance before building detection and recovery.
-4. Implement diagnostics collection and the manifest.
-5. Implement ANR detection using sanitized fixtures from validation.
-6. Implement explicit recovery and verify pre-action and post-action evidence on the documented emulator.
+2. Build the executor, typed ADB client, device listing, and selection. Test them with fakes.
+3. Check whether ANR recovery can work on the emulator for the [reported Pixel Launcher case](research/maestro.md#first-validation-candidate). Check dialog and control identification, transport pinning, and verification of disappearance before building detection and recovery.
+4. Build diagnostics collection and the manifest.
+5. Build ANR detection using sanitized fixtures from the emulator checks.
+6. Build explicit recovery and verify pre-action and post-action evidence on the documented emulator.
 7. Prepare binary distribution with GoReleaser and verify supported targets.
 
 Check project name availability. Record the Go version and supported operating systems during bootstrap. Pin upstream reference commits and check their licenses before reuse.
