@@ -1,5 +1,7 @@
 # Development and CI
 
+See the [TDD workflow](tdd.md) for behavior changes and the [testing strategy](testing.md) for test conventions.
+
 ## Setup
 
 - Use Linux or macOS on x64 or arm64.

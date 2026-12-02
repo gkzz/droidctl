@@ -4,7 +4,8 @@ droidctl is a Go CLI for Android device and emulator management, diagnostics, an
 
 ## Development
 
-- Read [the architecture](docs/architecture.md) and the relevant [specification](docs/README.md) before changing behavior.
+- Read [the architecture](docs/architecture.md) and the relevant [specification](docs/README.md#specifications) before changing behavior.
+- Use the [TDD skill](.agents/skills/tdd/SKILL.md) when implementing features, fixing bugs, or reviewing specifications and tests.
 - Keep the entry point thin. Separate CLI parsing, use cases, and process execution.
 - Define small interfaces at the point of use. Add abstractions when the implementation needs them.
 - Keep framework-specific logic outside the core. Require an explicit command for recovery and preserve diagnostics when recovery fails.
@@ -19,9 +20,7 @@ droidctl is a Go CLI for Android device and emulator management, diagnostics, an
 ## Testing
 
 - Use the shared [development commands](docs/development.md). Run `make check` for lint, tests, race detection, and build.
-- Use Go's testing package, table-driven cases, and fakes for external dependencies.
-- Keep unit tests independent of Android hardware. Separate CLI integration tests from emulator-dependent tests.
-- Cover subprocess failures, cancellation, timeouts, and ambiguous device selection.
+- Follow the [testing strategy](docs/testing.md) for Go test conventions, host and device verification, and feature coverage.
 
 ## Scope
 
