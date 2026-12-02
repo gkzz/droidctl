@@ -25,6 +25,21 @@ func TestRunStreams(t *testing.T) {
 	}
 }
 
+func TestRunClosedStdin(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+
+	result, err := Run(ctx, Request{
+		Path:  "/bin/sh",
+		Args:  []string{"-c", "cat && printf eof"},
+		Limit: 16,
+	})
+	if err != nil || result.ExitCode != 0 ||
+		string(result.Stdout) != "eof" || len(result.Stderr) != 0 {
+		t.Fatalf("Run = %+v, %v, want EOF on stdin", result, err)
+	}
+}
+
 func TestRunOutputLimitWithImmediateExit(t *testing.T) {
 	// Either the child exits on its own or termination wins the race.
 	for range 30 {
