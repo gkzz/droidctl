@@ -25,6 +25,82 @@ func TestRunStreams(t *testing.T) {
 	}
 }
 
+func TestRunOutputLimitWithImmediateExit(t *testing.T) {
+	// Either the child exits on its own or termination wins the race.
+	for range 30 {
+		result, err := Run(t.Context(), Request{
+			Path: "/bin/sh", Args: []string{"-c", "printf abcdef"}, Limit: 4,
+		})
+		if !errors.Is(err, ErrOutputLimit) || errors.Is(err, context.Canceled) ||
+			string(result.Stdout) != "abcd" || (result.ExitCode != 0 && result.ExitCode != -1) {
+			t.Fatalf("Run = %+v, %v", result, err)
+		}
+	}
+}
+
+func TestRunStreamLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name, script        string
+		streamStdout        bool
+		wantOut, wantErrOut string
+		wantErr             error
+	}{
+		{name: "both at limit", script: "printf abcd; printf 1234 >&2", wantOut: "abcd", wantErrOut: "1234"},
+		{name: "stderr over limit", script: "printf 123456 >&2", wantErrOut: "1234", wantErr: ErrOutputLimit},
+		{name: "streaming over limit", script: "printf abcdef", streamStdout: true, wantOut: "abcd", wantErr: ErrOutputLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var streamed bytes.Buffer
+			req := Request{Path: "/bin/sh", Args: []string{"-c", tc.script}, Limit: 4}
+			if tc.streamStdout {
+				req.Stdout = &streamed
+			}
+			result, err := Run(t.Context(), req)
+			stdout := string(result.Stdout)
+			if tc.streamStdout {
+				if len(result.Stdout) != 0 {
+					t.Fatalf("captured streamed stdout: %q", result.Stdout)
+				}
+				stdout = streamed.String()
+			}
+			if !errors.Is(err, tc.wantErr) || stdout != tc.wantOut || string(result.Stderr) != tc.wantErrOut {
+				t.Fatalf("Run = %+v, %v, streamed %q", result, err, streamed.String())
+			}
+		})
+	}
+}
+
+func TestRunSharedWriter(t *testing.T) {
+	var shared bytes.Buffer
+	result, err := Run(t.Context(), Request{
+		Path: "/bin/sh", Args: []string{"-c", "printf abcd; printf 1234 >&2"},
+		Limit: 4, Stdout: &shared, Stderr: &shared,
+	})
+	got := shared.String()
+	if err != nil || result.ExitCode != 0 || len(result.Stdout) != 0 || len(result.Stderr) != 0 ||
+		(got != "abcd1234" && got != "1234abcd") {
+		t.Fatalf("Run = %+v, %v, shared writer %q", result, err, got)
+	}
+}
+
+func TestRunPartialWriterFailure(t *testing.T) {
+	writerErr := errors.New("fixture writer failure")
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	var streamed bytes.Buffer
+	result, err := Run(ctx, Request{
+		Path: "/bin/sh", Args: []string{"-c", "printf abcd; exec sleep 30"}, Limit: 4,
+		Stdout: writerFunc(func(p []byte) (int, error) {
+			n, _ := streamed.Write(p[:1])
+			return n, writerErr
+		}),
+	})
+	if !errors.Is(err, writerErr) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		result.ExitCode != -1 || len(result.Stdout) != 0 || streamed.String() != "a" {
+		t.Fatalf("Run = %+v, %v, streamed %q", result, err, streamed.String())
+	}
+}
+
 func TestRunFailures(t *testing.T) {
 	writerErr := errors.New("fixture writer failure")
 	for _, tc := range []struct {

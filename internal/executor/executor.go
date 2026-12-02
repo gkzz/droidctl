@@ -84,8 +84,12 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	if cmd.ProcessState != nil {
 		result.ExitCode = cmd.ProcessState.ExitCode()
 	}
+	callerErr := ctx.Err()
+	if outputErr != nil && callerErr == nil && runErr == context.Canceled {
+		runErr = nil
+	}
 	// Run can return an exit error instead of the error from copying output.
-	return result, errors.Join(outputErr, ctx.Err(), runErr)
+	return result, errors.Join(outputErr, callerErr, runErr)
 }
 
 type writerFunc func([]byte) (int, error)
