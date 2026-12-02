@@ -309,3 +309,27 @@ func (w cancelingWriter) Write(p []byte) (int, error) {
 	w.cancel()
 	return n, err
 }
+
+func TestRunEnvironment(t *testing.T) {
+	t.Setenv("DROIDCTL_EXECUTOR_PARENT", "parent")
+	t.Setenv("DROIDCTL_EXECUTOR_CHILD", "")
+	for _, tc := range []struct {
+		name string
+		env  []string
+		want string
+	}{
+		{"inherit", nil, "parent:"},
+		{"replace", []string{"DROIDCTL_EXECUTOR_CHILD=child"}, ":child"},
+		{"empty", []string{}, ":"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := Run(t.Context(), Request{
+				Path: "/bin/sh", Args: []string{"-c", `printf '%s:%s' "$DROIDCTL_EXECUTOR_PARENT" "$DROIDCTL_EXECUTOR_CHILD"`},
+				Env: tc.env, Limit: 32,
+			})
+			if err != nil || string(result.Stdout) != tc.want {
+				t.Fatalf("Run stdout = %q, error = %v, want %q", result.Stdout, err, tc.want)
+			}
+		})
+	}
+}

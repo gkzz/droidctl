@@ -17,7 +17,8 @@ const pipeWaitDelay = 250 * time.Millisecond
 type Request struct {
 	Path           string
 	Args           []string
-	Limit          int // Byte budget for each stream.
+	Env            []string // Nil inherits the parent environment.
+	Limit          int      // Byte budget for each stream.
 	Stdout, Stderr io.Writer
 }
 
@@ -75,6 +76,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	}
 
 	cmd := exec.CommandContext(processCtx, req.Path, req.Args...)
+	cmd.Env = req.Env
 	cmd.WaitDelay = pipeWaitDelay
 	cmd.Stdout = bounded(req.Stdout)
 	cmd.Stderr = bounded(req.Stderr)

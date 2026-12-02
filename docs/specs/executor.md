@@ -4,6 +4,8 @@ Status: Implemented for v0.1.0 in [internal/executor](../../internal/executor/).
 
 Use `os/exec` to run an executable directly with a context and an argument vector. Leave stdin closed to input.
 
+An omitted environment inherits the parent environment. A supplied environment replaces it, including when the supplied slice is empty.
+
 Each request sets a positive byte limit that applies independently to stdout and stderr. Reject a nonpositive limit before launching the process. Capture a stream when its writer is nil. Otherwise, forward its bytes to the supplied writer. A stream can use its full budget. Extra output fails with `ErrOutputLimit` after forwarding or capturing the allowed prefix.
 
 Supplied writers must return promptly and must follow the `io.Writer` contract. Writes are serialized so both streams may share a writer. The first output failure stops further writes and requests process termination. The other stream may have only partial output.
