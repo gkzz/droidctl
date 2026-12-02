@@ -10,6 +10,8 @@
 
 Doctor, Device Info, Health Check, and Health Wait move to v0.2.0 so v0.1.0 can focus on saving evidence from failed CI tests and validating explicit recovery for one reproduced visible ANR case.
 
+Linux and macOS are the initial candidates for v0.1.0 binary distribution, in line with the [supported development environments](development.md#setup).
+
 ## Implementation order
 
 1. Bootstrap the Go module and CLI with help, version, CI, and lint.
