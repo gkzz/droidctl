@@ -38,6 +38,21 @@ func TestRunOutputLimitWithImmediateExit(t *testing.T) {
 	}
 }
 
+func TestRunDeadlineAfterOutputLimit(t *testing.T) {
+	// The descendant keeps stderr open while the direct child exits.
+	for range 20 {
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		result, err := Run(ctx, Request{
+			Path: "/bin/sh", Args: []string{"-c", "sleep 1 >&2 & printf abcdef"}, Limit: 4,
+		})
+		cancel()
+		if !errors.Is(err, ErrOutputLimit) || !errors.Is(err, context.DeadlineExceeded) ||
+			errors.Is(err, context.Canceled) || string(result.Stdout) != "abcd" {
+			t.Fatalf("Run = %+v, %v", result, err)
+		}
+	}
+}
+
 func TestRunStreamLimits(t *testing.T) {
 	for _, tc := range []struct {
 		name, script        string
