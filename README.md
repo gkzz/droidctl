@@ -13,6 +13,7 @@ droidctl is a Go command-line tool for Android devices and emulators. Today it p
 ## v0.1.0 focus
 
 The first release will help you investigate Android test failures.
+It will provide binaries for Linux and macOS.
 
 - List connected devices and select the emulator to inspect.
 - Save device logs, the user interface (UI) hierarchy, and a screenshot.
