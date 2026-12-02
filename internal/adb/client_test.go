@@ -45,6 +45,9 @@ func TestListDevices(t *testing.T) {
 	}{
 		{"empty", "List of devices attached\n\n", []Device{}},
 		{"single", "List of devices attached\r\nserial-a\tdevice product:demo transport_id:42\r\n", []Device{{"serial-a", "device", ptr(uint64(42))}}},
+		{"same serial", "List of devices attached\nserial-a device transport_id:1\nserial-a offline transport_id:18446744073709551615\n", []Device{
+			{"serial-a", "device", ptr(uint64(1))}, {"serial-a", "offline", ptr(uint64(18446744073709551615))},
+		}},
 		{"mixed", "List of devices attached\nz offline transport_id:1\n\na unauthorized\nb recovery\nc no permissions (test detail); transport_id:2\n(no serial number) offline\ntransport_id:99 device\n", []Device{
 			{"z", "offline", ptr(uint64(1))}, {"a", "unauthorized", nil}, {"b", "recovery", nil}, {"c", "no permissions", ptr(uint64(2))}, {"(no serial number)", "offline", nil}, {"transport_id:99", "device", nil},
 		}},
@@ -77,6 +80,12 @@ func TestListDevicesMalformed(t *testing.T) {
 		"List of devices attached\nserial-a device transport_id:+1\n",
 		"List of devices attached\nserial-a device transport_id:18446744073709551616\n",
 		"List of devices attached\nserial-a device transport_id:1 transport_id:2\n",
+		"List of devices attached\nserial-a device transport_id:1\nserial-b offline transport_id:01\n",
+		"List of devices attached\nserial\x00-a device\n",
+		"List of devices attached\nserial-a\vdevice\n",
+		"List of devices attached\nserial-a device product:demo\x1b\n",
+		"List of devices attached\nserial-a device product:demo\u0085\n",
+		"List of devices attached\nserial-a device\r",
 	} {
 		t.Run(stdout, func(t *testing.T) {
 			client := newClient(t, fakeRunner(func(context.Context, executor.Request) (executor.Result, error) {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 func parseDevices(stdout string) ([]Device, error) {
@@ -13,9 +14,18 @@ func parseDevices(stdout string) ([]Device, error) {
 		return nil, errors.New("adb devices -l: missing device list header")
 	}
 	devices := []Device{}
+	transportIDs := make(map[uint64]struct{})
 	lineNumber := 1
-	for row := range strings.SplitSeq(rows, "\n") {
+	for row := range strings.Lines(rows) {
 		lineNumber++
+		if content, hasNewline := strings.CutSuffix(row, "\n"); hasNewline {
+			row = strings.TrimSuffix(content, "\r")
+		}
+		for _, ch := range row {
+			if ch != '\t' && unicode.IsControl(ch) {
+				return nil, fmt.Errorf("adb devices -l: line %d: invalid control character", lineNumber)
+			}
+		}
 		row = strings.TrimSpace(row)
 		if row == "" {
 			continue
@@ -23,6 +33,13 @@ func parseDevices(stdout string) ([]Device, error) {
 		device, err := parseDevice(row)
 		if err != nil {
 			return nil, fmt.Errorf("adb devices -l: line %d: %w", lineNumber, err)
+		}
+		if device.TransportID != nil {
+			id := *device.TransportID
+			if _, exists := transportIDs[id]; exists {
+				return nil, fmt.Errorf("adb devices -l: line %d: duplicate transport ID %d", lineNumber, id)
+			}
+			transportIDs[id] = struct{}{}
 		}
 		devices = append(devices, device)
 	}

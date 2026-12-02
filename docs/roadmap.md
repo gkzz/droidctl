@@ -28,7 +28,7 @@ Check project name availability. Record the Go version and supported operating s
 
 Use these open questions as a guide when building each feature. They do not need answers before PR #1 can merge.
 
-- **ADB client** — What happens if the configured ADB client and the running server use different versions?
+- **ADB client** — The installed client can replace a server during [device listing](specs/adb.md#list-devices). Resolve how device operations can stay bound to the original server and transport before enabling diagnostics or dismissal.
 - **ANR recovery** — How recent is the UI hierarchy when droidctl taps? Consider the time it takes to capture, transfer, and save it.
 
 ## v0.1.0 release checklist
