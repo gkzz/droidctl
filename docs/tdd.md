@@ -19,6 +19,8 @@ Specifications define what callers can rely on. When code and a specification di
 
 A compilation failure, missing fixture, or unavailable tool cannot establish behavioral Red. Record a Red or Green result only after running the corresponding test at that stage and observing its result.
 
+For a new package or API, add only the declarations or stub code needed to compile the focused test. Leave the requested behavior unimplemented. Run the test and confirm the expected behavioral failure before proceeding to Green.
+
 Scale the workflow to the change. One rule and one focused regression test may cover a small fix. For behavior-preserving refactoring, use regression checks without introducing a defect to force Red. For documentation-only changes, run the relevant documentation checks without adding a failing Go test.
 
 ## Illustrative example: ambiguous device selection
@@ -28,7 +30,9 @@ The proposed [device selection contract](specs/device.md) rejects implicit selec
 - Confirm the runner received the device discovery call.
 - Expect exit code 2 and `error.code` equal to `ambiguous_device` in the [JSON result](specs/cli.md#output).
 - Expect `error.serials` to contain every discovered serial in sorted order, `["serial-a", "serial-z"]`.
+- Expect `error.message` to direct the caller to `--serial`.
 - Confirm the runner received no device-scoped calls after discovery.
+- Confirm the requested output directory was not created, as required by the [diagnostics selection rules](specs/diagnostics.md#device-identity).
 
 A behavioral Red would show the command reaching discovery and then selecting a device despite the ambiguity. Green would make the smallest selection change that passes these assertions. This scenario is illustrative and its stages have no observed results.
 

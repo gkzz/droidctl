@@ -46,6 +46,10 @@ Use sanitized XML and diagnostic fixtures with deterministic fakes. Follow the [
 - Verify transport and dialog revalidation and publication of pre-action evidence before input. Check that failed evidence publication blocks input and that recovery attempts at most one dismissal action.
 - Require fresh post-action evidence for a verified recovery outcome. Cover unusable evidence and uncertain execution as unverified outcomes. Check that recovery preserves the original application or CI failure and reports its own result separately.
 
+Use a controlled clock where needed to test evidence freshness, observation intervals and count, and verification deadlines without real sleeps. Take the timing limits and expected outcomes from the [ANR dismissal contract](specs/anr.md#dismissal).
+
+Verify that stale pre-action evidence blocks input. Simulate an observation that would establish the outcome, then fail publication of that evidence and check that recovery reports an unverified outcome.
+
 Use fakes to assert that diagnostics and recovery never request device or server resets, app termination, helper installation, or automatic end-to-end retries.
 
 Enable ANR dismissal only after verifying the [recovery profile](specs/anr.md#recovery-profile) on the documented emulator. Use tests with fakes to check the contract on the host and use the emulator to verify the recovery profile.
