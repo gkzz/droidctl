@@ -6,8 +6,11 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -54,17 +57,70 @@ func TestRunOutputLimitWithImmediateExit(t *testing.T) {
 }
 
 func TestRunDeadlineAfterOutputLimit(t *testing.T) {
-	// The descendant keeps stderr open while the direct child exits.
-	for range 20 {
-		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-		result, err := Run(ctx, Request{
-			Path: "/bin/sh", Args: []string{"-c", "sleep 1 >&2 & printf abcdef"}, Limit: 4,
-		})
-		cancel()
-		if !errors.Is(err, ErrOutputLimit) || !errors.Is(err, context.DeadlineExceeded) ||
-			errors.Is(err, context.Canceled) || string(result.Stdout) != "abcd" {
-			t.Fatalf("Run = %+v, %v", result, err)
+	releasePath := filepath.Join(t.TempDir(), "release")
+	if err := syscall.Mkfifo(releasePath, 0600); err != nil {
+		t.Fatal(err)
+	}
+	release, err := os.OpenFile(releasePath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseDescendant := sync.OnceValue(func() error {
+		_, writeErr := io.WriteString(release, "\n")
+		return errors.Join(writeErr, release.Close())
+	})
+	t.Cleanup(func() {
+		if err := releaseDescendant(); err != nil {
+			t.Error(err)
 		}
+	})
+
+	watchdog, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	stopRelease := context.AfterFunc(watchdog, func() { _ = releaseDescendant() })
+	defer stopRelease()
+	ctx, expire := context.WithCancelCause(watchdog)
+	defer expire(nil)
+
+	caller := deadlineAfterChildCancel{
+		Context: ctx,
+		expire:  func() { expire(context.DeadlineExceeded) },
+	}
+	result, err := Run(caller, Request{
+		Path:  "/bin/sh",
+		Args:  []string{"-c", `exec 3< "$1" || exit; (read -r line <&3) >&2 & printf abcdef; read -r line <&3`, "helper", releasePath},
+		Limit: 4,
+	})
+	if watchdog.Err() != nil {
+		t.Fatal("watchdog expired while waiting for Run to close inherited pipes")
+	}
+	if !errors.Is(err, ErrOutputLimit) || !errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, context.Canceled) || string(result.Stdout) != "abcd" {
+		t.Fatalf("Run = %+v, %v", result, err)
+	}
+}
+
+type deadlineAfterChildCancel struct {
+	context.Context
+	expire func()
+}
+
+func (ctx deadlineAfterChildCancel) Err() error { return context.Cause(ctx.Context) }
+
+// Hide the embedded cancel context so Go registers propagation via AfterFunc.
+func (ctx deadlineAfterChildCancel) Value(key any) any {
+	return context.WithoutCancel(ctx.Context).Value(key)
+}
+
+func (ctx deadlineAfterChildCancel) AfterFunc(f func()) func() bool {
+	stop := context.AfterFunc(ctx.Context, f)
+	return func() bool {
+		stopped := stop()
+		if stopped {
+			// Go unregisters propagation when Run cancels its child context.
+			ctx.expire()
+		}
+		return stopped
 	}
 }
 
