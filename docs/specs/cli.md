@@ -36,7 +36,9 @@ Default to text. A recognized `--output json` request gets one JSON object on st
 
 Every JSON object includes integer `schema_version` (1) and string `status`. Report `serial` once selected. Omit unavailable observations and paths, including `anr` for an indeterminate observation.
 
-An operational error includes an `error` object with a stable string `code` and a human-readable `message`. Use `status: "error"` for failures outside the command-specific result states. Error codes include `invalid_arguments`, `no_devices`, `ambiguous_device`, `unknown_serial`, `unusable_device`, `directory_exists`, `adb_failed`, `io_failed`, `hierarchy_unavailable`, `hierarchy_invalid`, `stale_evidence`, `partial_collection`, `verification_failed`, `timeout`, and `cancelled`. Ambiguity errors also include a sorted `error.serials` array.
+An operational error includes an `error` object with a stable string `code` and a human-readable `message`. Use `status: "error"` for failures outside the command-specific result states. Error codes include `invalid_arguments`, `no_devices`, `ambiguous_device`, `unknown_serial`, `unusable_device`, `directory_exists`, `adb_failed`, `io_failed`, `hierarchy_unavailable`, `hierarchy_invalid`, `stale_evidence`, `partial_collection`, `verification_failed`, `timeout`, and `cancelled`.
+
+An `ambiguous_device` error includes a sorted `error.serials` array with one entry per [candidate row](device.md). Preserve duplicate entries and the display placeholder for missing serials.
 
 Callers should branch on status, error code, or exit code. Logs, warnings, usage errors in text mode, and verbose output go to stderr.
 
