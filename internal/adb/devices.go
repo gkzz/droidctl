@@ -9,6 +9,9 @@ import (
 	"unicode/utf8"
 )
 
+// MissingSerial is the display value ADB uses for a device without a serial.
+const MissingSerial = "(no serial number)"
+
 func parseDevices(stdout string) ([]Device, error) {
 	header, rows, hasNewline := strings.Cut(stdout, "\n")
 	if hasNewline {
@@ -57,13 +60,12 @@ func parseDevices(stdout string) ([]Device, error) {
 }
 
 func parseDevice(row string) (Device, error) {
-	const missingSerial = "(no serial number)"
 	fields := strings.FieldsFunc(row, func(ch rune) bool {
 		return ch == ' ' || ch == '\t'
 	})
 	var device Device
 	if len(fields) >= 3 && fields[0] == "(no" && fields[1] == "serial" && fields[2] == "number)" {
-		device.Serial = missingSerial
+		device.Serial = MissingSerial
 		fields = fields[3:]
 	} else {
 		device.Serial = fields[0]
