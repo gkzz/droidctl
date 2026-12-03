@@ -6,9 +6,8 @@ droidctl is a Go command-line tool for Android devices and emulators. Today it p
 
 ## Development
 
-- Follow the [setup steps](docs/development.md#setup).
-- Run `make check` to check the docs, lint and test the Go code, and build it.
-- See the [writing guide](docs/writing.md) when editing docs.
+- See the [contribution guide](CONTRIBUTING.md) to report an issue or submit a change.
+- See [Development and CI](docs/development.md) for tool setup and commands.
 
 ## v0.1.0 focus
 

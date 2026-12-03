@@ -1,5 +1,6 @@
 # Documentation
 
+- [Contributing](../CONTRIBUTING.md)
 - [Development and CI](development.md)
 - [Specification-driven TDD](tdd.md)
 - [Testing strategy](testing.md)

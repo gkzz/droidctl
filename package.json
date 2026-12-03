@@ -2,7 +2,7 @@
   "name": "droidctl-docs",
   "private": true,
   "scripts": {
-    "lint:docs": "textlint --config .config/textlint/.textlintrc.json README.md AGENTS.md \"docs/**/*.md\" \".agents/skills/**/*.md\""
+    "lint:docs": "textlint --config .config/textlint/.textlintrc.json README.md AGENTS.md CONTRIBUTING.md \"docs/**/*.md\" \".agents/skills/**/*.md\""
   },
   "devDependencies": {
     "textlint": "15.8.0",
