@@ -45,9 +45,9 @@ type Device struct {
 // New resolves configuration from explicit options and the current environment.
 // A nil runner uses the process executor.
 func New(runner Runner, config Config) (*Client, error) {
-	path := option(config.Path, "", "adb")
-	if strings.TrimSpace(path) == "" || strings.ContainsRune(path, 0) {
-		return nil, fmt.Errorf("invalid ADB executable path")
+	path, err := executablePath(config.Path)
+	if err != nil {
+		return nil, err
 	}
 	host, ok := serverHost(option(config.Host, os.Getenv("ANDROID_ADB_SERVER_ADDRESS"), "localhost"))
 	if !ok {
@@ -61,6 +61,18 @@ func New(runner Runner, config Config) (*Client, error) {
 	if runner == nil {
 		runner = processRunner{}
 	}
+	return &Client{runner: runner, path: path, host: host, port: strconv.FormatUint(number, 10), env: adbEnvironment()}, nil
+}
+
+func executablePath(explicit *string) (string, error) {
+	path := option(explicit, "", "adb")
+	if strings.TrimSpace(path) == "" || strings.ContainsRune(path, 0) {
+		return "", fmt.Errorf("invalid ADB executable path")
+	}
+	return path, nil
+}
+
+func adbEnvironment() []string {
 	env := os.Environ()
 	filtered := make([]string, 0, len(env))
 	for _, entry := range env {
@@ -71,7 +83,7 @@ func New(runner Runner, config Config) (*Client, error) {
 		}
 		filtered = append(filtered, entry)
 	}
-	return &Client{runner: runner, path: path, host: host, port: strconv.FormatUint(number, 10), env: filtered}, nil
+	return filtered
 }
 
 func option(explicit *string, inherited, fallback string) string {

@@ -2,7 +2,7 @@
 
 The device list operation is implemented for v0.1.0 in [internal/adb](../../internal/adb/). The other operations are proposed.
 
-The client in `internal/adb/` calls the [executor](executor.md) through a small consumer-defined interface. Use the [configured binary and server](cli.md) and pin the [selected target](device.md).
+The client in `internal/adb/` calls the [executor](executor.md) through a small consumer-defined interface and uses the [configured ADB executable](cli.md#configuration).
 
 | Typed operation | Status | Allowed ADB behavior |
 | --- | --- | --- |
@@ -16,7 +16,20 @@ Keep the generic execution helper internal. Use fixed command templates and type
 
 Pass serials as separate host-side arguments and require an exact match from discovery.
 
-For diagnostics collection and dismissal, address every device operation, including hierarchy retrieval and cleanup, with `-t TRANSPORT_ID` from the original discovery. Stop if the original ADB server is lost or replaced, since transport IDs are scoped to a server instance. Use the serial only for discovery and reporting in these commands. See the [ADB manual](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/user/adb.1.md).
+## Managed server
+
+Diagnostics collection, ANR detection, and ANR dismissal will use an isolated local ADB server managed by droidctl.
+Use the same server instance for discovery and all later operations, including cleanup.
+Address each device operation with `-t TRANSPORT_ID` from the original discovery and pin the [selected target](device.md).
+Use the serial only to select a discovery row and report the target.
+Stop device operations if the original server or transport is lost or its identity cannot be confirmed.
+Transport IDs are scoped to a server instance. See the [ADB manual](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/user/adb.1.md).
+
+The [managed server client](../../internal/adb/managed.go) starts a foreground server and supports discovery and transport checks.
+It passes a private Unix listener to the server and keeps it reserved until cleanup.
+It accepts transport IDs from 1 through 2⁶⁴ − 1 and checks them on the managed server connection.
+A check confirms that the server selected the transport at that point.
+Each future device service must select its transport on the same connection used to send the service request.
 
 Create a unique temporary directory under a fixed device location such as `/data/local/tmp`. Reserve that directory for this invocation alone. Use only internally generated ASCII alphanumeric suffixes and fixed filenames. Fail closed if the directory cannot be reserved.
 
