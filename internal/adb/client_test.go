@@ -43,6 +43,9 @@ func TestListDevices(t *testing.T) {
 		stdout string
 		want   []Device
 	}{
+		{"header without newline", "List of devices attached", []Device{}},
+		{"header with LF", "List of devices attached\n", []Device{}},
+		{"header with CRLF", "List of devices attached\r\n", []Device{}},
 		{"empty", "List of devices attached\n\n", []Device{}},
 		{"UTF-8 serial and unknown state", "List of devices attached\n端末\tfuture-state\n \t\n", []Device{{"端末", "future-state", nil}}},
 		{"single", "List of devices attached\r\nserial-a\tdevice product:demo transport_id:42\r\n", []Device{{"serial-a", "device", ptr(uint64(42))}}},
@@ -74,6 +77,8 @@ func TestListDevicesMalformed(t *testing.T) {
 	clearADBEnv(t)
 	for _, stdout := range []string{
 		"", "serial-a device\n",
+		"List of devices attached\r",
+		"List of devices attached\r\r\n",
 		"List of devices attached\nserial-a device\nserial-b\n",
 		"List of devices attached\nserial-a transport_id:1\n",
 		"List of devices attached\nserial-a device transport_id:\n",

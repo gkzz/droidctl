@@ -10,8 +10,11 @@ import (
 )
 
 func parseDevices(stdout string) ([]Device, error) {
-	header, rows, _ := strings.Cut(stdout, "\n")
-	if strings.TrimSuffix(header, "\r") != "List of devices attached" {
+	header, rows, hasNewline := strings.Cut(stdout, "\n")
+	if hasNewline {
+		header = strings.TrimSuffix(header, "\r")
+	}
+	if header != "List of devices attached" {
 		return nil, errors.New("adb devices -l: missing device list header")
 	}
 	devices := []Device{}
