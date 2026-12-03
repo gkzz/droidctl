@@ -43,7 +43,9 @@ Use compatible Platform-Tools with the configured server to reduce the risk of d
 
 Parse stdout only. Require the `List of devices attached` header. Accept LF and CRLF and skip blank rows. A header without device rows represents an empty list. Return rows in their original order with their serial and state, including unfamiliar single-token states without a colon and the multiword state `no permissions`. Preserve the ADB placeholder `(no serial number)` as a single display field for a missing serial.
 Keep rows with the same serial and distinct transport IDs.
-Allow tabs as field separators. Reject other Unicode control characters in a row before trimming whitespace or ignoring metadata.
+Use ASCII space and tab as the only field separators. With the placeholder exception above, a serial must occupy one token.
+Require valid UTF-8 in every row. Reject other Unicode whitespace and control characters before splitting fields or ignoring metadata.
+The text format cannot distinguish ASCII spaces or tabs inside a serial from field separators.
 
 Ignore optional metadata other than `transport_id:`. An omitted ID is absent. A present ID must occur once per row and be a positive decimal integer that fits in an unsigned 64-bit value.
-Each present ID must be unique within the list. Return a parse error for a missing header, a missing required field, a disallowed control character, or an invalid or duplicate transport ID. Return no partial list on failure.
+Each present ID must be unique within the list. Return a parse error for a missing header, a missing required field, invalid row text, or an invalid or duplicate transport ID. Return no partial list on failure.

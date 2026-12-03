@@ -44,6 +44,7 @@ func TestListDevices(t *testing.T) {
 		want   []Device
 	}{
 		{"empty", "List of devices attached\n\n", []Device{}},
+		{"UTF-8 serial and unknown state", "List of devices attached\n端末\tfuture-state\n \t\n", []Device{{"端末", "future-state", nil}}},
 		{"single", "List of devices attached\r\nserial-a\tdevice product:demo transport_id:42\r\n", []Device{{"serial-a", "device", ptr(uint64(42))}}},
 		{"same serial", "List of devices attached\nserial-a device transport_id:1\nserial-a offline transport_id:18446744073709551615\n", []Device{
 			{"serial-a", "device", ptr(uint64(1))}, {"serial-a", "offline", ptr(uint64(18446744073709551615))},
@@ -86,6 +87,10 @@ func TestListDevicesMalformed(t *testing.T) {
 		"List of devices attached\nserial-a device product:demo\x1b\n",
 		"List of devices attached\nserial-a device product:demo\u0085\n",
 		"List of devices attached\nserial-a device\r",
+		"List of devices attached\nserial-a device\nserial\u00a0device offline transport_id:7\n",
+		"List of devices attached\n\u2003\n",
+		"List of devices attached\nserial\xff device\n",
+		"List of devices attached\nserial-a device product:\xff\n",
 	} {
 		t.Run(stdout, func(t *testing.T) {
 			client := newClient(t, fakeRunner(func(context.Context, executor.Request) (executor.Result, error) {

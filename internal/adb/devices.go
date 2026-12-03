@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 func parseDevices(stdout string) ([]Device, error) {
@@ -21,12 +22,18 @@ func parseDevices(stdout string) ([]Device, error) {
 		if content, hasNewline := strings.CutSuffix(row, "\n"); hasNewline {
 			row = strings.TrimSuffix(content, "\r")
 		}
+		if !utf8.ValidString(row) {
+			return nil, fmt.Errorf("adb devices -l: line %d: invalid UTF-8", lineNumber)
+		}
 		for _, ch := range row {
 			if ch != '\t' && unicode.IsControl(ch) {
 				return nil, fmt.Errorf("adb devices -l: line %d: invalid control character", lineNumber)
 			}
+			if ch > unicode.MaxASCII && unicode.IsSpace(ch) {
+				return nil, fmt.Errorf("adb devices -l: line %d: invalid whitespace", lineNumber)
+			}
 		}
-		row = strings.TrimSpace(row)
+		row = strings.Trim(row, " \t")
 		if row == "" {
 			continue
 		}
@@ -48,7 +55,9 @@ func parseDevices(stdout string) ([]Device, error) {
 
 func parseDevice(row string) (Device, error) {
 	const missingSerial = "(no serial number)"
-	fields := strings.Fields(row)
+	fields := strings.FieldsFunc(row, func(ch rune) bool {
+		return ch == ' ' || ch == '\t'
+	})
 	var device Device
 	if len(fields) >= 3 && fields[0] == "(no" && fields[1] == "serial" && fields[2] == "number)" {
 		device.Serial = missingSerial
