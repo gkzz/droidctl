@@ -1,16 +1,16 @@
 # Development and CI
 
-See the [TDD workflow](tdd.md) for behavior changes and the [testing strategy](testing.md) for test conventions.
+Use this guide to set up local tools, find commands, and maintain CI and dependencies. See the [contribution guide](../CONTRIBUTING.md) for preparing and submitting changes.
 
 ## Setup
 
 - Use Linux or macOS on x64 or arm64.
 - Install Git and Make.
 - Install a C compiler if you plan to run the Go race detector, including through `make check`.
-- Download [mise 2026.11.8](https://github.com/jdx/mise/releases/tag/v2026.11.8) and check its published digest. Continuous integration (CI) uses the same version.
+- Download mise from the [release page](https://github.com/jdx/mise/releases) and check its published digest. Use the version in the [CI setup action](../.github/actions/setup-mise/action.yml) to match continuous integration (CI).
 - Install the GitHub command-line tool if you need to regenerate or verify the Actions lockfile.
 
-The mise config pins the tool versions. The mise lockfile records the download URLs and checksums for each supported platform.
+The [mise config](../.config/mise/config.toml) sets `min_version` for mise and pins the tool versions. The [mise lockfile](../.config/mise/mise.lock) records the download URLs and checksums for each supported platform.
 
 Review the mise config. Then run this command from the repository root before choosing a setup below.
 
@@ -30,62 +30,39 @@ This installs Node.js and pnpm, then runs `pnpm install --frozen-lockfile` to in
 
 ### Set up Go tools
 
-From the repository root, run `make install-go-apply` to install Go and golangci-lint and download Go modules.
+Complete the [common setup steps](#setup). From the repository root, run `make install-go-apply` to install Go and golangci-lint and download Go modules.
 
-`go.mod` requires Go 1.27.0 or later. Daily development and CI use Go 1.27.4 and golangci-lint 2.14.0. `GOTOOLCHAIN=local` keeps Go from switching toolchains during mise tasks.
+[go.mod](../go.mod) declares the required Go version. The mise config pins Go and golangci-lint. `GOTOOLCHAIN=local` keeps Go from switching toolchains during mise tasks.
 
 ### Set up both toolchains
 
-Run these commands from the repository root:
+Complete the [common setup steps](#setup). Then run these commands from the repository root:
 
 ```sh
 make install
 make install-apply
 make versions
-make check
 ```
 
 `make install` previews tool installation and lists the dependency commands. `make install-apply` installs both sets of pinned tools and their dependencies. `make versions`, `make lint`, and `make check` use both toolchains.
 
 ## Commands
 
-| Command | Purpose |
-| --- | --- |
-| `make help` | List Make targets. |
-| `make install` | Preview installation. |
-| `make install-apply` | Install locked tools and dependencies. |
-| `make install-go-apply` | Install locked Go tools and download Go modules. |
-| `make install-docs-apply` | Install locked Node.js and pnpm and install textlint dependencies. |
-| `make tasks` | List mise tasks. |
-| `make versions` | Show mise, Go, golangci-lint, Node.js, and pnpm versions. |
-| `make go-fmt` | Format Go files with gofmt. |
-| `make go-lint` | List unformatted files and run golangci-lint. |
-| `make go-vet` | Run the standard Go vet checks. |
-| `make go-test` | Run Go tests. |
-| `make go-test-race` | Run Go tests with cgo and the race detector. |
-| `make go-build` | Check that all Go packages build. |
-| `make go-audit` | Build govulncheck v1.10.0 in a temporary directory and scan reachable known vulnerabilities. |
-| `make docs-lint` | Check English Markdown with textlint. |
-| `make lint` | Run Go formatting checks, golangci-lint, Go vet, and textlint. |
-| `make test` | Run Go tests. |
-| `make check` | Run lint, tests, race detection, and build. |
+Run `make help` from the repository root for the full list of targets. Use `make tasks` to see the underlying mise tasks. The [Makefile](../Makefile) and [mise config](../.config/mise/config.toml) define the commands.
+
+- `make check` runs lint, tests, race detection, and build. It uses both toolchains.
+- `make docs-lint` runs textlint with the documentation toolchain. See the [writing guide](writing.md#check-documentation-with-textlint) for rule details.
+- `make go-audit` checks for reachable known Go vulnerabilities with the Go toolchain.
 
 golangci-lint runs errcheck, govet, staticcheck's SA checks, and unused. CI also runs `go vet ./...` directly to run the standard Go analyzers required by the release checklist. The vulnerability scan runs separately because it consults the Go vulnerability database. Exit status 3 from govulncheck indicates a finding. Installation failures and other scan errors fail the job with their own output.
 
-Run `make docs-lint` for documentation changes. See the [writing guide](writing.md#check-documentation-with-textlint) for rule details and how to fix findings.
-
 ## GitHub Actions
 
-`lint.yml` contains the lint, Go audit, and Actions lockfile jobs. `test.yml` contains the platform test job. Both workflows run on pushes to `main`, pull requests, and manual dispatches.
+[lint.yml](../.github/workflows/lint.yml) contains the lint, Go audit, and Actions lockfile jobs. [test.yml](../.github/workflows/test.yml) contains the platform test job. Both workflows run on pushes to `main`, pull requests, and manual dispatches.
 
-| Job | Runner | Checks |
-| --- | --- | --- |
-| Lint | Ubuntu | `make lint` |
-| Go audit | Ubuntu | `make go-audit` |
-| Test | Ubuntu and macOS | `make test`, `make go-test-race`, `make go-build` |
-| Verify Actions lockfile | Ubuntu | `gh actions-lock --verify` |
+The lint workflow checks style, scans Go dependencies, and verifies the Actions lockfile on Ubuntu. The test workflow runs Go tests with and without the race detector and builds on Ubuntu and macOS.
 
-The Test and Go audit jobs use `make install-go-apply`. The Lint job uses `make install-apply` to set up both toolchains. The setup action verifies the downloaded mise archive against a digest stored in the action. Jobs use read-only repository permissions and disable checkout credential persistence. The lockfile check uses the job's built-in GitHub token. The Go jobs require no Android SDK, ADB, device, emulator, or repository secrets.
+The setup action verifies the downloaded mise archive against a digest stored in the action. Jobs use read-only repository permissions and disable checkout credential persistence. The lockfile check uses the job's built-in GitHub token. The Go jobs require no Android SDK, ADB, device, emulator, or repository secrets.
 
 The toolchain was verified locally on Linux x64. macOS is configured in CI. Record successful GitHub runner results before claiming verification on hosted runners or other architectures. Windows setup is currently outside the supported development environment.
 
@@ -100,10 +77,9 @@ Renovate inherits the [shared base, Actions lock, and Go presets](https://github
 - Renovate can update the mise lockfile if its server allows mise execution. If lockfile regeneration was skipped, regenerate with `mise lock` and include the result with the pins.
 - Renovate's GitHub Actions manager regenerates `actions.lock` for tracked workflow updates on supported deployments. Confirm the updated refs and resolved commits in the first dependency PR. Review the extension version in both the workflow and the Renovate constraint when it changes.
 
-For manual workflow updates, install GitHub CLI, authenticate to GitHub, and run:
+For manual workflow updates, install GitHub CLI and authenticate to GitHub. Install the extension with the command in the [lockfile verification job](../.github/workflows/lint.yml). Then run these commands from the repository root:
 
 ```sh
-gh extension install github/gh-actions-lock --pin v0.4.1
 gh actions-lock
 gh actions-lock --verify
 ```

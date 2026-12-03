@@ -1,6 +1,6 @@
 # Writing documentation
 
-Use plain English in documentation, source comments, configuration comments, and task descriptions. Write commit messages, pull request titles, and pull request descriptions in English.
+Use plain English in documentation, source comments, configuration comments, and task descriptions. See the contribution guide for [commit messages](../CONTRIBUTING.md#commit-messages) and [pull requests](../CONTRIBUTING.md#open-a-pull-request).
 
 ## Write for the reader
 
@@ -37,7 +37,7 @@ Follow the [documentation setup](development.md#set-up-documentation-tools). The
 make docs-lint
 ```
 
-Textlint checks writing style in `README.md`, `AGENTS.md`, and Markdown under `docs/` and `.agents/skills/`. Reviewers check technical accuracy, English usage, and source code comments. The rules live in [the textlint configuration](../.config/textlint/.textlintrc.json).
+Textlint checks writing style in `README.md`, `AGENTS.md`, `CONTRIBUTING.md`, and Markdown under `docs/` and `.agents/skills/`. Reviewers check technical accuracy, English usage, and source code comments. The rules live in [the textlint configuration](../.config/textlint/.textlintrc.json).
 
 - `en-max-word-count` flags sentences with more than 35 words.
 - `write-good` flags repeated words, wordy phrases, and clichés. It allows passive voice and skips checks such as those for adverbs and vague words.
