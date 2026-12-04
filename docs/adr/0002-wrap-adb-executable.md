@@ -53,7 +53,8 @@ The socket path can refer to a replacement server while an existing connection s
 Discovery closes its connection, so a later operation needs a separate way to establish that it reached the same server.
 This check used no Android devices and leaves disconnect, reconnect, and transport ID reuse on a device unverified.
 
-The [transport continuity probe](../research/adb-transport-continuity.md) observed ID reuse across TCP connections to a synthetic peer.
+The [transport continuity probe](../research/adb-transport-continuity.md) observed ID retention during TCP reconnection to a synthetic peer.
+ID retention keeps the transport's ID during reconnection. ID reuse assigns an earlier numeric ID to a different transport, such as after a server restart.
 Selecting the original ID on a new smart socket reached the second connection.
 Keep device services disabled until the client can bind discovery and each service to the original transport connection.
 

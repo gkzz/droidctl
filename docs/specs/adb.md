@@ -37,10 +37,21 @@ It accepts transport IDs from 1 through 2⁶⁴ − 1 and checks them on the man
 A check confirms that the server selected the transport at that point.
 Each future device service must select its transport on the same connection used to send the service request.
 TCP auto-reconnect can keep the same transport ID. A matching ID cannot confirm that a device stayed connected.
+For v0.1.0, any disconnect or reconnect invalidates the device session permanently, even if the same physical device reconnects.
 Before enabling device operations, verify disconnect and reconnect behavior on the supported Platform-Tools version.
 If the client cannot establish continuity, it must stop the operation. Device-list monitoring alone cannot close the race between a notification and a service request.
 Keep device services disabled until the client can bind discovery and each service to the same transport connection.
 A [host probe](../research/adb-transport-continuity.md) observed TCP reconnection with an unchanged ID on Platform-Tools 37.0.1.
+
+| Concept | What it establishes |
+| --- | --- |
+| Server identity | The same ADB server instance owns both requests. |
+| Transport identity | Both requests refer to the same server-side transport object. |
+| Connection continuity | The underlying transport stayed connected from discovery through the operation. |
+| Device identity | Both observations refer to the same target device. |
+| Operation continuity | The target and relevant device state still satisfy the operation's preconditions. |
+
+Connection continuity cannot establish that device state stayed the same. Revalidate operation-specific conditions before taking action.
 
 The private listener isolates client requests. The managed server still needs access to the device transport.
 An existing server can hold the USB interface and prevent the managed server from acquiring it.

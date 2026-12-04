@@ -24,12 +24,32 @@ Each probe started its own foreground ADB server with an inherited Unix listener
 
 ### Reproduce the TCP probe
 
-1. Start one owned foreground ADB server on an inherited private Unix listener.
-2. Start a synthetic ADB peer on an ephemeral loopback TCP port. Accept the ADB handshake and send a device banner.
-3. Connect the server to the peer. Record the ID from `host:devices-l`, start `host:track-devices-l`, and select the ID on a separate smart socket.
-4. Close the peer's first connection. Let the server reconnect automatically and accept its second handshake. Record the ID again.
-5. Request a service on the old socket. Then select the original ID on a fresh socket and request the same service.
-6. Inspect which TCP connection receives the service request. Read the tracker snapshots after the requests.
+Use a Linux test environment without attached Android devices or running emulators.
+Install Python 3 and put the Platform-Tools version under test on `PATH`.
+From the repository root, run the [loopback probe](../../scripts/research/adb-transport-continuity.py).
+
+```sh
+adb version
+python3 scripts/research/adb-transport-continuity.py
+```
+
+The probe uses a temporary home and a private inherited Unix listener. It sets `ADB_LOCAL_TRANSPORT_MAX_PORT=0` and clears `ADB_MDNS_AUTO_CONNECT`.
+It reads the `host:connect` status, completes the peer's `CNXN` handshake, and then reads the response body.
+The peer acknowledges the synthetic service request without executing it.
+On completion or an exception, the probe terminates and reaps its own ADB child. It kills that child if termination exceeds the timeout.
+
+Representative output from Platform-Tools 37.0.1 build `15733141` on WSL2:
+
+```text
+ADB server protocol: 0029
+Transport IDs before and after reconnect: 1, 1
+Old selected socket rejected service: EOFError
+Fresh selection reached the second TCP connection before tracker read
+Tracker snapshots read after the service request: non-online, non-online, online
+Owned ADB server stopped and reaped
+```
+
+This experiment shows a change of TCP connection to a synthetic peer. Physical device identity was outside the experiment.
 
 ### Emulator observation
 
