@@ -325,9 +325,11 @@ func TestManagedServerReadinessFailure(t *testing.T) {
 			if tc.cancelProbe {
 				cancel()
 			}
-			// Allow the helper to send its response, if any.
-			if _, err := conn.Write([]byte{1}); err != nil {
-				t.Fatal(err)
+			if tc.response != "" {
+				// Send the response only after the second connection is queued.
+				if _, err := conn.Write([]byte{1}); err != nil {
+					t.Fatal(err)
+				}
 			}
 
 			<-done
@@ -439,13 +441,12 @@ func serveADBTestVersion(conn net.Conn, socket string) error {
 	if _, err := fmt.Fprintln(notify, os.Getpid(), socket); err != nil {
 		return err
 	}
-	var proceed [1]byte
-	if _, err := io.ReadFull(notify, proceed[:]); err != nil {
-		return err
-	}
 	if response := os.Getenv("DROIDCTL_ADB_TEST_VERSION"); response != "" {
-		_, err = io.WriteString(conn, response)
-		if err != nil {
+		var proceed [1]byte
+		if _, err := io.ReadFull(notify, proceed[:]); err != nil {
+			return err
+		}
+		if _, err := io.WriteString(conn, response); err != nil {
 			return err
 		}
 	}
