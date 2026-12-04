@@ -1,7 +1,6 @@
 package adb
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -131,27 +130,42 @@ func StartManagedServer(ctx context.Context, config Config) (*ManagedServer, err
 	return server, nil
 }
 
+// exec writes stderr from one goroutine. Diagnostics read it only after Wait.
 type managedStderr struct {
-	buffer    bytes.Buffer
+	buffer    [managedStderrLimit]byte
+	next      int
+	size      int
 	truncated bool
 }
 
 func (s *managedStderr) Write(p []byte) (int, error) {
-	size := min(len(p), managedStderrLimit-s.buffer.Len())
-	_, _ = s.buffer.Write(p[:size])
-	s.truncated = s.truncated || size < len(p)
-	return len(p), nil
+	n := len(p)
+	s.truncated = s.truncated || n > managedStderrLimit-s.size
+	if n >= managedStderrLimit {
+		copy(s.buffer[:], p[n-managedStderrLimit:])
+		s.next = 0
+		s.size = managedStderrLimit
+		return n, nil
+	}
+	copied := copy(s.buffer[s.next:], p)
+	copy(s.buffer[:], p[copied:])
+	s.next = (s.next + n) % managedStderrLimit
+	s.size = min(s.size+n, managedStderrLimit)
+	return n, nil
 }
 
 func (s *managedStderr) withDiagnostic(err error) error {
-	if s.buffer.Len() == 0 {
+	if s.size == 0 {
 		return err
 	}
+	start := (s.next + managedStderrLimit - s.size) % managedStderrLimit
+	end := min(start+s.size, managedStderrLimit)
+	output := string(s.buffer[start:end]) + string(s.buffer[:s.size-(end-start)])
 	suffix := ""
 	if s.truncated {
 		suffix = " (truncated)"
 	}
-	return errors.Join(err, fmt.Errorf("ADB stderr%s: %q", suffix, s.buffer.String()))
+	return errors.Join(err, fmt.Errorf("ADB stderr%s: %q", suffix, output))
 }
 
 func (s *ManagedServer) Close() error { return s.close() }

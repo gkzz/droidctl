@@ -121,7 +121,7 @@ func serveADBTestRequest(listener *net.UnixListener, response string, requests c
 }
 
 func TestManagedServerStartupFailure(t *testing.T) {
-	path := writeADBScript(t, "printf 'acceptfd unavailable\\n%17000sdiscarded' '' >&2\nexit 17\n")
+	path := writeADBScript(t, "printf 'discarded%17000sacceptfd unavailable\\n' '' >&2\nexit 17\n")
 	server, err := StartManagedServer(t.Context(), Config{Path: &path})
 	if server != nil {
 		t.Cleanup(func() { _ = server.Close() })
@@ -132,6 +132,47 @@ func TestManagedServerStartupFailure(t *testing.T) {
 		!strings.Contains(err.Error(), "acceptfd unavailable") ||
 		!strings.Contains(err.Error(), "(truncated)") || strings.Contains(err.Error(), "discarded") {
 		t.Fatalf("StartManagedServer error = %v, want exit 17 and stderr", err)
+	}
+}
+
+func TestManagedStderr(t *testing.T) {
+	full := strings.Repeat("a", managedStderrLimit)
+	for _, tc := range []struct {
+		name      string
+		chunks    []string
+		want      string
+		truncated bool
+	}{
+		{name: "empty"},
+		{name: "multiple writes", chunks: []string{"first", "", "second"}, want: "firstsecond"},
+		{name: "exact limit", chunks: []string{full}, want: full},
+		{name: "oversized write", chunks: []string{"old", "discard" + full[:len(full)-3] + "end"}, want: full[:len(full)-3] + "end", truncated: true},
+		{name: "wrap across writes", chunks: []string{full[:len(full)-2], "bcde", "fg"}, want: full[:len(full)-6] + "bcdefg", truncated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stderr managedStderr
+			for _, chunk := range tc.chunks {
+				if n, err := stderr.Write([]byte(chunk)); n != len(chunk) || err != nil {
+					t.Fatalf("Write returned %d, %v, want %d, nil", n, err, len(chunk))
+				}
+			}
+			cause := errors.New("process failed")
+			got := stderr.withDiagnostic(cause)
+			if !errors.Is(got, cause) {
+				t.Fatal("diagnostic lost the process error")
+			}
+			want := cause.Error()
+			if tc.want != "" {
+				label := "ADB stderr"
+				if tc.truncated {
+					label += " (truncated)"
+				}
+				want += fmt.Sprintf("\n%s: %q", label, tc.want)
+			}
+			if got.Error() != want {
+				t.Fatalf("diagnostic differs from expected stderr (%d retained bytes, truncated = %t)", len(tc.want), tc.truncated)
+			}
+		})
 	}
 }
 
@@ -372,7 +413,7 @@ func TestManagedADBChild(t *testing.T) {
 				_, err = io.Copy(io.Discard, conn)
 			}
 		case "host:test-exit":
-			_, _ = fmt.Fprintln(os.Stderr, "test server exited")
+			_, _ = fmt.Fprintf(os.Stderr, "%17000s\ntest server exited\n", "")
 			os.Exit(17)
 		default:
 			t.Fatalf("unexpected ADB request: %q", request)

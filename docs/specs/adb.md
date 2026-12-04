@@ -29,7 +29,8 @@ The [managed server client](../../internal/adb/managed.go) starts a foreground s
 It passes a private Unix listener under `/tmp` to the server and keeps it reserved until cleanup.
 Startup requires a successful `host:version` response within five seconds or the caller deadline, whichever comes first.
 On startup failure, stop the owned child and release the listener and its directory.
-Keep up to 16 KiB of stderr for startup failures and unexpected process exits.
+Keep the last 16 KiB of stderr for startup failures and unexpected process exits.
+Mark the stderr diagnostic as truncated if earlier bytes were dropped.
 Run the child in a separate process group so a terminal interrupt reaches the caller while the server stays available for cleanup.
 The caller closes the server after cleanup. Concurrent calls to `Close` share the same result.
 It accepts transport IDs from 1 through 2⁶⁴ − 1 and checks them on the managed server connection.
