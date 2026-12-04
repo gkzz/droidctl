@@ -48,11 +48,18 @@ Callers should branch on status, error code, or exit code. Logs, warnings, usage
 | --- | --- |
 | `--serial` | Explicit serial or the [selection rules](device.md). Ignore `ANDROID_SERIAL` so inherited settings cannot select a recovery target. |
 | `--adb-path` | Explicit executable path, otherwise `adb` on PATH. SDK discovery belongs to v0.2.0. |
-| `--adb-host`, `--adb-port` | Explicit options, then `ANDROID_ADB_SERVER_ADDRESS` and `ANDROID_ADB_SERVER_PORT` respectively, then `localhost` and `5037`. |
+| `--adb-host`, `--adb-port` | For `device list` only. Explicit options, then `ANDROID_ADB_SERVER_ADDRESS` and `ANDROID_ADB_SERVER_PORT` respectively, then `localhost` and `5037`. |
 | `--timeout` | Positive Go duration. Defaults to 30 seconds for device list and detection, and 60 seconds for collection and dismissal. |
 | `--output` | `text` or `json`. |
 | `--verbose` | Enable additional stderr diagnostics. |
 
-Check the effective server address and port before launching ADB. Pass the resulting host and port explicitly. Remove inherited `ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_ADDRESS`, `ANDROID_ADB_SERVER_PORT`, and `ANDROID_SERIAL` from the child environment. A command deadline covers discovery, subprocesses, file I/O, and verification, with shorter limits where specified. On interruption, stop new work and make a bounded best effort to close resources and report results. Version and help require no ADB access. Commands never prompt or read stdin for decisions.
+For `device list`, check the effective server address and port before launching ADB and pass both values explicitly.
+For `diagnostics collect`, `anr detect`, and `anr dismiss`, reject either server flag with `invalid_arguments` and exit code 2 before starting ADB or discovering devices.
+These commands use the [managed local server](adb.md#managed-server) and ignore inherited `ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_ADDRESS`, and `ANDROID_ADB_SERVER_PORT` when choosing a server.
+Remove those three variables and `ANDROID_SERIAL` from the environment of all ADB subprocesses.
+
+A command deadline covers discovery, subprocesses, file I/O, and verification, with shorter limits where specified.
+On interruption, stop new work and make a bounded best effort to close resources and report results.
+Version and help require no ADB access. Commands never prompt or read stdin for decisions.
 
 Test flag and configuration precedence, response shapes, stream separation, statuses, and cancellation. See [kubectl research](../research/kubectl.md) for command layout references.
