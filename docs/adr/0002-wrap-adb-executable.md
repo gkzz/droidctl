@@ -38,6 +38,9 @@ It keeps the listener reserved and checks the socket identity before sending a r
 The private directory assumes that processes running as the same local user are trusted.
 Discovery and transport checks use the ADB server protocol so they can stop without invoking the ADB CLI's server startup logic.
 The existing device list continues to use the ADB executable.
+The managed child uses a separate process group so a terminal interrupt leaves it available for bounded cleanup.
+A startup probe confirms the server responds before the caller uses it for discovery.
+The private socket leaves USB and emulator access subject to the [managed server requirements](../specs/adb.md#managed-server).
 
 ## Host verification
 

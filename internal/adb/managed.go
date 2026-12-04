@@ -1,6 +1,7 @@
 package adb
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"syscall"
+	"time"
+)
+
+const (
+	managedStartupTimeout = 5 * time.Second
+	managedStderrLimit    = 16 * 1024
 )
 
 var ErrManagedServerLost = errors.New("managed ADB server lost")
@@ -38,7 +46,7 @@ func StartManagedServer(ctx context.Context, config Config) (*ManagedServer, err
 		return nil, err
 	}
 
-	dir, err := os.MkdirTemp("", "droidctl-adb-")
+	dir, err := os.MkdirTemp("/tmp", "droidctl-adb-")
 	if err != nil {
 		return nil, err
 	}
@@ -47,8 +55,9 @@ func StartManagedServer(ctx context.Context, config Config) (*ManagedServer, err
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("listen for managed ADB: %w", err), os.Remove(dir))
 	}
+	owned := false
 	defer func() {
-		if err != nil {
+		if !owned {
 			_ = listener.Close()
 			_ = os.Remove(dir)
 		}
@@ -68,6 +77,10 @@ func StartManagedServer(ctx context.Context, config Config) (*ManagedServer, err
 	cmd := exec.CommandContext(serverCtx, path, "-L", "acceptfd:3", "server", "nodaemon")
 	cmd.Env = adbEnvironment()
 	cmd.ExtraFiles = []*os.File{listenerFile}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = 250 * time.Millisecond
+	var stderr managedStderr
+	cmd.Stderr = &stderr
 	if err = ctx.Err(); err == nil {
 		err = cmd.Start()
 	}
@@ -76,9 +89,10 @@ func StartManagedServer(ctx context.Context, config Config) (*ManagedServer, err
 		return nil, fmt.Errorf("start managed ADB: %w", err)
 	}
 	done := make(chan struct{})
+	var exitErr error
 	go func() {
-		waitErr := cmd.Wait()
-		stop(errors.Join(ErrManagedServerLost, waitErr))
+		exitErr = stderr.withDiagnostic(cmd.Wait())
+		stop(errors.Join(ErrManagedServerLost, exitErr))
 		close(done)
 	}()
 
@@ -93,7 +107,51 @@ func StartManagedServer(ctx context.Context, config Config) (*ManagedServer, err
 		}
 		return errors.Join(unlinkErr, listener.Close(), os.Remove(dir))
 	})
+	owned = true
+
+	probeCtx, cancel := context.WithTimeout(ctx, managedStartupTimeout)
+	defer cancel()
+	err = server.exchange(probeCtx, "host:version", func(conn net.Conn) error {
+		version, err := readADBString(conn)
+		if err != nil {
+			return err
+		}
+		if _, err := strconv.ParseUint(version, 16, 16); len(version) != 4 || err != nil {
+			return errors.New("invalid ADB server version")
+		}
+		return nil
+	})
+	if err != nil {
+		closeErr := server.Close()
+		if !errors.Is(err, ErrManagedServerLost) {
+			err = errors.Join(err, exitErr)
+		}
+		return nil, fmt.Errorf("start managed ADB: %w", errors.Join(err, closeErr))
+	}
 	return server, nil
+}
+
+type managedStderr struct {
+	buffer    bytes.Buffer
+	truncated bool
+}
+
+func (s *managedStderr) Write(p []byte) (int, error) {
+	size := min(len(p), managedStderrLimit-s.buffer.Len())
+	_, _ = s.buffer.Write(p[:size])
+	s.truncated = s.truncated || size < len(p)
+	return len(p), nil
+}
+
+func (s *managedStderr) withDiagnostic(err error) error {
+	if s.buffer.Len() == 0 {
+		return err
+	}
+	suffix := ""
+	if s.truncated {
+		suffix = " (truncated)"
+	}
+	return errors.Join(err, fmt.Errorf("ADB stderr%s: %q", suffix, s.buffer.String()))
 }
 
 func (s *ManagedServer) Close() error { return s.close() }

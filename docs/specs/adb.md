@@ -20,16 +20,30 @@ Pass serials as separate host-side arguments and require an exact match from dis
 
 Diagnostics collection, ANR detection, and ANR dismissal will use an isolated local ADB server managed by droidctl.
 Use the same server instance for discovery and all later operations, including cleanup.
-Address each device operation with `-t TRANSPORT_ID` from the original discovery and pin the [selected target](device.md).
+Select the transport ID from the original discovery on each device service connection and pin the [selected target](device.md).
 Use the serial only to select a discovery row and report the target.
 Stop device operations if the original server or transport is lost or its identity cannot be confirmed.
 Transport IDs are scoped to a server instance. See the [ADB manual](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/user/adb.1.md).
 
 The [managed server client](../../internal/adb/managed.go) starts a foreground server and supports discovery and transport checks.
-It passes a private Unix listener to the server and keeps it reserved until cleanup.
+It passes a private Unix listener under `/tmp` to the server and keeps it reserved until cleanup.
+Startup requires a successful `host:version` response within five seconds or the caller deadline, whichever comes first.
+On startup failure, stop the owned child and release the listener and its directory.
+Keep up to 16 KiB of stderr for startup failures and unexpected process exits.
+Run the child in a separate process group so a terminal interrupt reaches the caller while the server stays available for cleanup.
+The caller closes the server after cleanup. Concurrent calls to `Close` share the same result.
 It accepts transport IDs from 1 through 2⁶⁴ − 1 and checks them on the managed server connection.
 A check confirms that the server selected the transport at that point.
 Each future device service must select its transport on the same connection used to send the service request.
+TCP auto-reconnect can keep the same transport ID. A matching ID cannot confirm that a device stayed connected.
+Before enabling device operations, verify disconnect and reconnect behavior on the supported Platform-Tools version.
+If the client cannot establish continuity, it must stop the operation. Device-list monitoring alone cannot close the race between a notification and a service request.
+
+The private listener isolates client requests. The managed server still needs access to the device transport.
+An existing server can hold the USB interface and prevent the managed server from acquiring it.
+A row from `device list` does not establish availability on the managed server. Select the target from managed discovery.
+Before enabling device operations, verify coexistence with a running ADB server for USB devices and emulators.
+Document the tested configurations and any access restrictions.
 
 Create a unique temporary directory under a fixed device location such as `/data/local/tmp`. Reserve that directory for this invocation alone. Use only internally generated ASCII alphanumeric suffixes and fixed filenames. Fail closed if the directory cannot be reserved.
 
