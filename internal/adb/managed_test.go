@@ -147,12 +147,7 @@ func writeADBScript(t *testing.T, body string) string {
 func TestManagedServerLifecycle(t *testing.T) {
 	for _, mode := range []string{"close", "exit"} {
 		t.Run(mode, func(t *testing.T) {
-			testBin, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("DROIDCTL_ADB_TEST_BINARY", testBin)
-			path := writeADBScript(t, `exec "$DROIDCTL_ADB_TEST_BINARY" -test.run '^TestManagedADBChild$' -- droidctl-adb-helper "$@" 1>&2`)
+			path := managedADBTestExecutable(t)
 			longDir := filepath.Join(t.TempDir(), strings.Repeat("x", 110))
 			if err := os.Mkdir(longDir, 0o700); err != nil {
 				t.Fatal(err)
@@ -224,6 +219,121 @@ func TestManagedServerLifecycle(t *testing.T) {
 	}
 }
 
+func TestManagedServerReadinessFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		deadline    time.Duration
+		cancelProbe bool
+		response    string
+		want        error
+	}{
+		{name: "probe timeout", deadline: 15 * time.Second, want: context.DeadlineExceeded},
+		{name: "caller deadline", deadline: 2 * time.Second, want: context.DeadlineExceeded},
+		{name: "caller cancellation", deadline: 15 * time.Second, cancelProbe: true, want: context.Canceled},
+		{name: "invalid version", deadline: 15 * time.Second, response: "OKAY0004oops"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			notifyPath := adbTestSocketPath(t)
+			notify := listenADBTestSocket(t, notifyPath)
+			if err := notify.SetDeadline(time.Now().Add(tc.deadline)); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("DROIDCTL_ADB_TEST_NOTIFY", notifyPath)
+			t.Setenv("DROIDCTL_ADB_TEST_VERSION", tc.response)
+			path := managedADBTestExecutable(t)
+
+			ctx, cancel := context.WithTimeout(t.Context(), tc.deadline)
+			defer cancel()
+			done := make(chan struct{})
+			var startErr error
+			go func() {
+				defer close(done)
+				server, err := StartManagedServer(ctx, Config{Path: &path})
+				if server != nil {
+					t.Error("startup returned a server")
+					err = errors.Join(err, server.Close())
+				}
+				startErr = err
+			}()
+			// Always join startup, including when helper synchronization fails.
+			t.Cleanup(func() {
+				cancel()
+				<-done
+			})
+
+			conn, err := notify.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			var pid int
+			var socket string
+			if _, err := fmt.Fscan(conn, &pid, &socket); err != nil {
+				t.Fatal(err)
+			}
+			// Leave a connection queued on the inherited listener. It can only
+			// close after both the helper and the parent's listener release it.
+			pending, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = pending.Close() }()
+			if tc.cancelProbe {
+				cancel()
+			}
+			// Allow the helper to send its response, if any.
+			if _, err := conn.Write([]byte{1}); err != nil {
+				t.Fatal(err)
+			}
+
+			<-done
+			err = startErr
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) || exitErr.ProcessState.Pid() != pid ||
+				!exitErr.Sys().(syscall.WaitStatus).Signaled() {
+				t.Fatalf("startup error = %v, want reaped helper %d", err, pid)
+			}
+			if tc.want != nil && !errors.Is(err, tc.want) {
+				t.Fatalf("startup error = %v, want %v", err, tc.want)
+			}
+			if tc.response != "" && !strings.Contains(err.Error(), "invalid ADB server version") {
+				t.Fatalf("startup error = %v, want invalid version", err)
+			}
+			if tc.name == "probe timeout" && ctx.Err() != nil {
+				t.Fatalf("caller context ended before readiness failed: %v", ctx.Err())
+			}
+			if tc.name == "caller deadline" && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				t.Fatalf("caller context = %v, want deadline exceeded", ctx.Err())
+			}
+			for _, path := range []string{socket, filepath.Dir(socket)} {
+				if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("after startup failure, Lstat(%q) = %v, want removal", path, err)
+				}
+			}
+			if err := pending.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			var b [1]byte
+			if _, err := pending.Read(b[:]); !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
+				t.Fatalf("queued connection read = %v, want closed listener", err)
+			}
+		})
+	}
+}
+
+func managedADBTestExecutable(t *testing.T) string {
+	t.Helper()
+	testBin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DROIDCTL_ADB_TEST_BINARY", testBin)
+	return writeADBScript(t, `exec "$DROIDCTL_ADB_TEST_BINARY" -test.run '^TestManagedADBChild$' -- droidctl-adb-helper "$@" 1>&2`)
+}
+
 func TestManagedADBChild(t *testing.T) {
 	args := flag.Args()
 	if len(args) == 0 || args[0] != "droidctl-adb-helper" {
@@ -253,7 +363,7 @@ func TestManagedADBChild(t *testing.T) {
 		}
 		switch request {
 		case "host:version":
-			_, err = io.WriteString(conn, "OKAY00040029")
+			err = serveADBTestVersion(conn, listener.Addr().String())
 		case "host:devices-l":
 			rows := "serial-z\tdevice transport_id:9\n"
 			_, err = fmt.Fprintf(conn, "OKAY%04x%s", len(rows), rows)
@@ -272,4 +382,33 @@ func TestManagedADBChild(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+func serveADBTestVersion(conn net.Conn, socket string) error {
+	notifyPath := os.Getenv("DROIDCTL_ADB_TEST_NOTIFY")
+	if notifyPath == "" {
+		_, err := io.WriteString(conn, "OKAY00040029")
+		return err
+	}
+	notify, err := net.Dial("unix", notifyPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = notify.Close() }()
+	if _, err := fmt.Fprintln(notify, os.Getpid(), socket); err != nil {
+		return err
+	}
+	var proceed [1]byte
+	if _, err := io.ReadFull(notify, proceed[:]); err != nil {
+		return err
+	}
+	if response := os.Getenv("DROIDCTL_ADB_TEST_VERSION"); response != "" {
+		_, err = io.WriteString(conn, response)
+		if err != nil {
+			return err
+		}
+	}
+	// Keep the helper alive even after the parent closes the probe.
+	_, err = io.Copy(io.Discard, notify)
+	return err
 }
