@@ -51,12 +51,41 @@ Owned ADB server stopped and reaped
 
 This experiment shows a change of TCP connection to a synthetic peer. Physical device identity was outside the experiment.
 
+### Reproduce the server lifetime probe
+
+Use the same isolated Linux test environment with Python 3.11 or later.
+From the repository root, run the [server lifetime probe](../../scripts/research/adb-server-lifetime.py).
+
+```sh
+adb version
+python3 scripts/research/adb-server-lifetime.py
+```
+
+The probe starts two private foreground ADB servers, each under its own test parent.
+Each ADB child runs in a separate process group. The probe sends SIGKILL to the second test parent and probes its child over the original Unix socket.
+The supervisor uses Linux child subreaping to adopt, stop, and reap the orphan. The first test parent stops and reaps its own child.
+
+Representative output from Platform-Tools 37.0.1 build `15733141` on WSL2:
+
+```text
+Two private servers answered host:version
+Second server still answered after its parent received SIGKILL
+First server still answered after stopping the second server
+Owned ADB servers stopped and reaped
+```
+
 ### Emulator observation
 
 On Windows, the existing local ADB server listed one online emulator.
 Direct smart socket requests read build properties using a single connection per property.
-The emulator reported API 37, build `CE2A.260420.051.A3`, product `sdk_gphone64_x86_64`, ABI `x86_64`, and build type `userdebug`.
-Its product locale was `en-US` and its persisted locale property was empty. The effective UI locale remains unverified.
+
+| Configuration | Evidence |
+| --- | --- |
+| Android image | The product reported `sdk_gphone64_x86_64`. The SDK image package, tag, and revision remain unverified. |
+| Android API and build | API 37, build `CE2A.260420.051.A3`, and build type `userdebug`. |
+| Emulator configuration | The ABI was `x86_64`. The running AVD profile, hardware settings, and launch options remain unverified. |
+| Locale | The product locale was `en-US` and the persisted locale property was empty. The effective UI locale remains unverified. |
+
 This check used the existing server. Managed discovery, coexistence with Android Studio, and emulator disconnect and reconnect remain unverified.
 USB discovery and reconnect, macOS behavior, and orphan impact on USB or CI resources also remain unverified.
 
