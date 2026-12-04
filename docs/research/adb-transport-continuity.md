@@ -1,0 +1,111 @@
+# ADB transport continuity
+
+## Source findings
+
+- AOSP assigns transport IDs from a process-local counter. Its TCP reconnect handler can register the same transport object again. [Transport source][transport]
+- A successful `host:transport-id` request selects the transport on that smart socket. A device-list tracker sends snapshots on a separate connection. [Host request handling][requests] [Device tracking][tracker]
+
+These references are from AOSP commit `f4ba8d73079b99532069dbe888a58167b8723d6c` and carry Apache License 2.0 headers.
+The [Platform-Tools release notes][release] identify version 37.0.1. The exact AOSP revision for binary build `15733141` remains unverified.
+The observations below come from running the released binary.
+
+## Host observations
+
+The private-server probes ran on Linux x86-64 (WSL2) with Platform-Tools 37.0.1 build `15733141` and ADB server protocol `0029`.
+Each probe started its own foreground ADB server with an inherited Unix listener.
+
+| Probe | Observation | Limit |
+| --- | --- | --- |
+| TCP reconnect | The same server reported transport ID `1` before and after reconnect. | A synthetic peer accepted two loopback TCP connections. |
+| Selected smart socket | A service request on the socket selected before disconnect returned EOF after reconnect. | One request ordering was exercised. |
+| Fresh smart socket | Selecting ID `1` again forwarded a service request to the second TCP connection. | The synthetic peer acknowledged the request without executing it. |
+| Device tracker | A separate tracker reported non-online and online snapshots. The fresh request succeeded before the client read those updates. | This demonstrates a race with delayed notification processing. |
+| Isolated server lifetimes | Two private servers answered `host:version`. One child still answered after its test parent received SIGKILL. The other server answered after the test stopped the orphan. | The test supervisor reaped both children. USB ownership and physical device discovery were outside this probe. |
+
+### Reproduce the TCP probe
+
+Use a Linux test environment without attached Android devices or running emulators.
+Install Python 3 and put the Platform-Tools version under test on `PATH`.
+From the repository root, run the [loopback probe](../../scripts/research/adb-transport-continuity.py).
+
+```sh
+adb version
+python3 scripts/research/adb-transport-continuity.py
+```
+
+The probe uses a temporary home and a private inherited Unix listener. It sets `ADB_LOCAL_TRANSPORT_MAX_PORT=0` and clears `ADB_MDNS_AUTO_CONNECT`.
+It reads the `host:connect` status, completes the peer's `CNXN` handshake, and then reads the response body.
+The peer acknowledges the synthetic service request without executing it.
+On completion or an exception, the probe terminates and reaps its own ADB child. It kills that child if termination exceeds the timeout.
+
+Representative output from Platform-Tools 37.0.1 build `15733141` on WSL2:
+
+```text
+ADB server protocol: 0029
+Transport IDs before and after reconnect: 1, 1
+Old selected socket rejected service: EOFError
+Fresh selection reached the second TCP connection before tracker read
+Tracker snapshots read after the service request: non-online, non-online, online
+Owned ADB server stopped and reaped
+```
+
+This experiment shows a change of TCP connection to a synthetic peer. Physical device identity was outside the experiment.
+
+### Reproduce the server lifetime probe
+
+Use the same isolated Linux test environment with Python 3.11 or later.
+From the repository root, run the [server lifetime probe](../../scripts/research/adb-server-lifetime.py).
+
+```sh
+adb version
+python3 scripts/research/adb-server-lifetime.py
+```
+
+The probe starts two private foreground ADB servers, each under its own test parent.
+Each ADB child runs in a separate process group. The probe sends SIGKILL to the second test parent and probes its child over the original Unix socket.
+The supervisor uses Linux child subreaping to adopt, stop, and reap the orphan. The first test parent stops and reaps its own child.
+
+Representative output from Platform-Tools 37.0.1 build `15733141` on WSL2:
+
+```text
+Two private servers answered host:version
+Second server still answered after its parent received SIGKILL
+First server still answered after stopping the second server
+Owned ADB servers stopped and reaped
+```
+
+### Emulator observation
+
+On Windows, the existing local ADB server listed one online emulator.
+Direct smart socket requests read build properties using a single connection per property.
+
+| Configuration | Evidence |
+| --- | --- |
+| Android image | The product reported `sdk_gphone64_x86_64`. The SDK image package, tag, and revision remain unverified. |
+| Android API and build | API 37, build `CE2A.260420.051.A3`, and build type `userdebug`. |
+| Emulator configuration | The ABI was `x86_64`. The running AVD profile, hardware settings, and launch options remain unverified. |
+| Locale | The product locale was `en-US` and the persisted locale property was empty. The effective UI locale remains unverified. |
+
+This check used the existing server. Managed discovery, coexistence with Android Studio, and emulator disconnect and reconnect remain unverified.
+USB discovery and reconnect, macOS behavior, and orphan impact on USB or CI resources also remain unverified.
+
+## Device operation gate
+
+| Candidate | Evidence and decision |
+| --- | --- |
+| Select the original ID on each request | The fresh socket reached the reconnected peer with the same ID. Reject this as a continuity check. |
+| Use a device-list tracker to invalidate a session | Use updates as a stop signal. A service request can reach the reconnected peer before the client handles the update. |
+| Keep a transport-selected smart socket | The old socket returned EOF in the probe. A later selection can still race with discovery, and each new service needs a verified binding. |
+| Require a transport connection identity or restrict support | Keep services disabled until a candidate binds discovery and service execution or a verified transport class prevents ambiguous reconnects. |
+
+For a future device session, start from managed discovery and reject missing or unsupported transport IDs.
+Select the transport and run each service on the same smart socket.
+Invalidate the session permanently on server loss, transport loss, or uncertain continuity. Apply the same gate to cleanup.
+Track the remaining transport and environment checks in [issue #15][pinning] and [issue #17][validation].
+
+[transport]: https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/transport.cpp#257
+[requests]: https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/adb.cpp#1123
+[tracker]: https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/transport.cpp#707
+[release]: https://developer.android.com/tools/releases/platform-tools#3701_july_2026
+[pinning]: https://github.com/gkzz/droidctl/issues/15
+[validation]: https://github.com/gkzz/droidctl/issues/17
