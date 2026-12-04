@@ -51,6 +51,33 @@ Owned ADB server stopped and reaped
 
 This experiment shows a change of TCP connection to a synthetic peer. Physical device identity was outside the experiment.
 
+### Compare transport IDs after local emulator registration
+
+In the same isolated Linux environment, run the loopback probe in emulator registration mode.
+
+```sh
+python3 scripts/research/adb-transport-continuity.py --emulator-registration
+```
+
+The probe sends `host:emulator:<port>` to its private ADB server.
+It closes the first synthetic peer's connection and waits until the server removes that transport from its device list. It then registers the same port again.
+ADB handles this notification through its local transport discovery path. [AOSP emulator notification handler][emulator-notify]
+
+Representative output from three runs with Platform-Tools 37.0.1 build `15733141` on WSL2:
+
+```text
+ADB server protocol: 0029
+Emulator-labeled transport IDs before and after registration: 1, 2
+Old selected socket rejected service: EOFError
+Fresh smart socket rejected the original transport ID
+Only the new ID reached the synthetic replacement peer
+Owned ADB server stopped and reaped
+```
+
+The same server assigned a new transport ID and kept the synthetic peer's `emulator-` serial.
+Qualifying a transport for device operations requires evidence beyond the serial prefix.
+The probe covers explicit registration after the old row disappears. Automatic rediscovery and reconnect without an observed gap still need verification.
+
 ### Reproduce the server lifetime probe
 
 Use the same isolated Linux test environment with Python 3.11 or later.
@@ -89,6 +116,30 @@ Direct smart socket requests read build properties using a single connection per
 This check used the existing server. Managed discovery, coexistence with Android Studio, and emulator disconnect and reconnect remain unverified.
 USB discovery and reconnect, macOS behavior, and orphan impact on USB or CI resources also remain unverified.
 
+### Dedicated Windows emulator restart
+
+The Windows probe used Platform-Tools 37.0.1 build `15733141` and Android Emulator 37.2.13.0 build `16740729`.
+The Pixel 9 AVD used the Google APIs x86-64 Android 37.0 system image, four virtual CPUs, and 2048 MiB of RAM.
+The guest reported API 37, build `CE2A.260420.051.A3`, ABI `x86_64`, and product locale `en-US`. Its persisted locale property was empty.
+
+1. Start a dedicated ADB server with `adb.exe -P 15037 server nodaemon`. Use `host:devices-l` to verify that its device list is empty.
+2. Set `ADB_SERVER_SOCKET=tcp:127.0.0.1:15037` and `ANDROID_ADB_SERVER_PORT=15037` for the test emulator process.
+3. Start the test AVD with `-port 5584 -read-only -no-snapshot -no-window -no-audio -no-boot-anim`. If needed, send `host:emulator:5585` to the dedicated server.
+4. Read the transport ID from `host:devices-l`. Select that ID on a smart socket and leave the socket open. For each build property, open another socket, select the ID, and read the property on that socket.
+5. Stop the test emulator and wait until the server removes its transport from the device list. Restart the same AVD on the same port and keep the ADB server running.
+6. Try a read on the original socket and try selecting the old ID on a fresh socket. Select the new ID and read the build property on another socket. Stop the test emulator and server, then check that their ports are free.
+
+| Check | Observation |
+| --- | --- |
+| Discovery after restart | The same emulator serial had ID `1` before restart and ID `2` after restart. |
+| Previously selected socket | The build property request failed. |
+| Original ID on a new socket | The server rejected the old ID. |
+| New ID on a new socket | The server accepted the new ID and returned the build property on the same socket. |
+
+This probe used a dedicated Windows ADB server with a TCP listener and explicitly stopped and restarted the emulator.
+Coexistence with a managed Unix listener, rediscovery without an observed gap, and disconnect during request dispatch still need verification.
+Before enabling device operations, establish how the managed server can identify an eligible local emulator transport independently of its serial.
+
 ## Device operation gate
 
 | Candidate | Evidence and decision |
@@ -106,6 +157,7 @@ Track the remaining transport and environment checks in [issue #15][pinning] and
 [transport]: https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/transport.cpp#257
 [requests]: https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/adb.cpp#1123
 [tracker]: https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/transport.cpp#707
+[emulator-notify]: https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/adb.cpp#1308
 [release]: https://developer.android.com/tools/releases/platform-tools#3701_july_2026
 [pinning]: https://github.com/gkzz/droidctl/issues/15
 [validation]: https://github.com/gkzz/droidctl/issues/17

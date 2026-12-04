@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Probe one private ADB server and a synthetic loopback TCP peer."""
 
+import argparse
 import os
 import re
 import socket
@@ -151,12 +152,7 @@ def observe_reconnect(path, tcp, address, before, tracker, pinned):
 
         with smart_socket(path) as fresh:
             request(fresh, f"host:transport-id:{before}")
-            send_request(fresh, SERVICE)
-            command, local_id, payload = read_packet(second)
-            if command != b"OPEN" or payload.rstrip(b"\0") != SERVICE.encode("ascii"):
-                raise RuntimeError("Expected the service OPEN on the second connection")
-            send_packet(second, b"OKAY", 1, local_id)
-            expect_okay(fresh)
+            expect_peer_service(fresh, second)
             print("Fresh selection reached the second TCP connection before tracker read")
 
         states = []
@@ -171,7 +167,76 @@ def observe_reconnect(path, tcp, address, before, tracker, pinned):
             raise RuntimeError("Expected a disconnect snapshot followed by reconnect")
 
 
+def expect_peer_service(conn, peer):
+    send_request(conn, SERVICE)
+    command, local_id, payload = read_packet(peer)
+    if command != b"OPEN" or payload.rstrip(b"\0") != SERVICE.encode("ascii"):
+        raise RuntimeError("Expected a service OPEN on the replacement connection")
+    send_packet(peer, b"OKAY", 1, local_id)
+    expect_okay(conn)
+
+
+def notify_emulator(path, port):
+    with smart_socket(path) as conn:
+        send_request(conn, f"host:emulator:{port}")
+        conn.shutdown(socket.SHUT_WR)
+        if conn.recv(1):
+            raise RuntimeError("Unexpected emulator notification response")
+
+
+def probe_emulator_registration(path, tcp):
+    port = tcp.getsockname()[1]
+    serial = f"emulator-{port - 1}"
+    print(f"ADB server protocol: {query(path, 'host:version').decode('ascii')}")
+    if query(path, "host:devices-l").strip():
+        raise RuntimeError("Expected an empty private server before the probe")
+    notify_emulator(path, port)
+    with closing(accept_peer(tcp)) as first:
+        greet_peer(first)
+        before = online_id(path, serial)
+        with smart_socket(path) as pinned:
+            request(pinned, f"host:transport-id:{before}")
+            first.shutdown(socket.SHUT_RDWR)
+            first.close()
+            deadline = time.monotonic() + TIMEOUT
+            while query(path, "host:devices-l").strip():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Old emulator transport was not removed")
+                time.sleep(0.05)
+            notify_emulator(path, port)
+            with closing(accept_peer(tcp)) as second:
+                greet_peer(second)
+                after = online_id(path, serial)
+                print(f"Emulator-labeled transport IDs before and after registration: {before}, {after}")
+                if before == after:
+                    raise RuntimeError("Emulator registration kept the original transport ID")
+                try:
+                    request(pinned, SERVICE)
+                except (EOFError, ConnectionResetError, BrokenPipeError, RequestRejected) as exc:
+                    print(f"Old selected socket rejected service: {type(exc).__name__}")
+                else:
+                    raise RuntimeError("The old selected socket accepted a service request")
+                with smart_socket(path) as fresh:
+                    try:
+                        request(fresh, f"host:transport-id:{before}")
+                    except RequestRejected:
+                        print("Fresh smart socket rejected the original transport ID")
+                    else:
+                        raise RuntimeError("Original transport ID was still selectable")
+                with smart_socket(path) as fresh:
+                    request(fresh, f"host:transport-id:{after}")
+                    expect_peer_service(fresh, second)
+                    print("Only the new ID reached the synthetic replacement peer")
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--emulator-registration",
+        action="store_true",
+        help="compare IDs across explicit local-emulator registrations",
+    )
+    options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="adb-pin-", dir="/tmp") as directory:
         with socket.socket() as tcp, socket.socket(socket.AF_UNIX) as listener:
             tcp.bind(("127.0.0.1", 0))
@@ -198,7 +263,10 @@ def main():
                 start_new_session=True,
             )
             try:
-                probe(path, tcp, address)
+                if options.emulator_registration:
+                    probe_emulator_registration(path, tcp)
+                else:
+                    probe(path, tcp, address)
             finally:
                 server.terminate()
                 try:
