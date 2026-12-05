@@ -58,15 +58,31 @@ func (e *SelectionError) Error() string {
 	}
 }
 
+// Validate checks the serial option before discovery starts.
+func (opts SelectionOptions) Validate() error {
+	if opts.Serial == nil {
+		if opts.RequireSerial {
+			return &SelectionError{Kind: InvalidArguments}
+		}
+		return nil
+	}
+	serial := *opts.Serial
+	if serial == "" || serial == adb.MissingSerial {
+		return &SelectionError{Kind: InvalidArguments, Serial: serial, MissingSerial: serial == adb.MissingSerial}
+	}
+	return nil
+}
+
 // Select identifies one usable row. The result contains no proof of server or transport identity.
 func Select(devices []adb.Device, opts SelectionOptions) (*adb.Device, error) {
+	if err := opts.Validate(); err != nil {
+		return nil, err
+	}
+
 	var serial string
 	candidates := devices
 	if opts.Serial != nil {
 		serial = *opts.Serial
-		if serial == "" || serial == adb.MissingSerial {
-			return nil, &SelectionError{Kind: InvalidArguments, Serial: serial, MissingSerial: serial == adb.MissingSerial}
-		}
 		candidates = nil
 		for _, device := range devices {
 			if device.Serial == serial {
@@ -76,8 +92,6 @@ func Select(devices []adb.Device, opts SelectionOptions) (*adb.Device, error) {
 		if len(candidates) == 0 {
 			return nil, &SelectionError{Kind: UnknownSerial, Serial: serial}
 		}
-	} else if opts.RequireSerial {
-		return nil, &SelectionError{Kind: InvalidArguments}
 	}
 
 	switch len(candidates) {

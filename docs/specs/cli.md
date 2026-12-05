@@ -1,6 +1,10 @@
 # CLI
 
-Status: Proposed for v0.1.0
+Status: Internal device selection and error rendering are implemented for parsed flags. Public commands remain proposed for v0.1.0.
+
+The selection helper accepts a discovery source and returns a selected row or renders an error.
+Future device-scoped commands must supply managed discovery and enforce transport continuity before sending any device service.
+Fake-runner tests exercise selection and error rendering with ordinary device list data.
 
 Parse arguments and render results in `internal/cli/`. Wire dependencies in `cmd/droidctl/main.go`.
 
@@ -55,7 +59,7 @@ Callers should branch on status, error code, or exit code. Logs, warnings, usage
 
 For `device list`, check the effective server address and port before launching ADB and pass both values explicitly.
 For `diagnostics collect`, `anr detect`, and `anr dismiss`, reject either server flag with `invalid_arguments` and exit code 2 before starting ADB or discovering devices.
-These commands use the [managed local server](adb.md#managed-server) and ignore inherited `ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_ADDRESS`, and `ANDROID_ADB_SERVER_PORT` when choosing a server.
+These commands will use the [managed local server](adb.md#managed-server) and ignore inherited `ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_ADDRESS`, and `ANDROID_ADB_SERVER_PORT` when choosing a server.
 Remove those three variables and `ANDROID_SERIAL` from the environment of all ADB subprocesses.
 
 A command deadline covers discovery, subprocesses, file I/O, and verification, with shorter limits where specified.
