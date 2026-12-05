@@ -108,3 +108,40 @@ func checkSelectionError(t *testing.T, selected *adb.Device, err error, want *Se
 		t.Fatalf("Select = %#v, error %#v, want nil, %#v", selected, err, want)
 	}
 }
+
+func TestSelectionErrorMessage(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		rows []adb.Device
+		opts SelectionOptions
+		want string
+	}{
+		{name: "empty serial", opts: SelectionOptions{Serial: new("")}, want: "a non-empty device serial is required"},
+		{name: "required serial", opts: SelectionOptions{RequireSerial: true}, want: "a non-empty device serial is required"},
+		{name: "placeholder", opts: SelectionOptions{Serial: new(adb.MissingSerial)}, want: `"(no serial number)" is a display placeholder and cannot select a device`},
+		{name: "no devices", want: "no devices found"},
+		{name: "unknown serial", opts: SelectionOptions{Serial: new("one")}, want: `no device matches serial "one"`},
+		{
+			name: "explicit ambiguity",
+			rows: []adb.Device{{Serial: "one", State: "device"}, {Serial: "one", State: "offline"}},
+			opts: SelectionOptions{Serial: new("one")},
+			want: `serial "one" matches multiple devices`,
+		},
+		{
+			name: "implicit ambiguity",
+			rows: []adb.Device{{Serial: "one", State: "device"}, {Serial: "two", State: "device"}},
+			want: "multiple devices found. Specify --serial",
+		},
+		{name: "offline", rows: []adb.Device{{Serial: "one", State: "offline"}}, want: `device "one" is in unusable state "offline"`},
+		{name: "unauthorized", rows: []adb.Device{{Serial: "one", State: "unauthorized"}}, want: `device "one" is in unusable state "unauthorized"`},
+		{name: "missing serial", rows: []adb.Device{{State: "unauthorized"}}, want: `device in state "unauthorized" has no serial`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Select(tt.rows, tt.opts)
+			var selectionErr *SelectionError
+			if !errors.As(err, &selectionErr) || selectionErr.Error() != tt.want {
+				t.Errorf("Select error = %v, want SelectionError with message %q", err, tt.want)
+			}
+		})
+	}
+}
