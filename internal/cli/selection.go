@@ -23,37 +23,51 @@ type SelectionOptions struct {
 	Output           *string
 }
 
-// SelectDevice validates flags and selects a row from discovery. Device-scoped
-// commands must supply managed discovery. A successful result grants no
-// transport guarantees and leaves output to the command's result renderer.
-func SelectDevice(ctx context.Context, discovery deviceDiscovery, opts SelectionOptions, stdout, stderr io.Writer) (*adb.Device, int) {
-	format := "text"
-	if opts.Output != nil {
-		format = *opts.Output
+func (opts SelectionOptions) outputFormat() string {
+	if opts.Output == nil {
+		return "text"
 	}
-	if format != "text" && format != "json" {
-		_, _ = fmt.Fprintf(stderr, "invalid --output %q. Use text or json\n", format)
-		return nil, exitArguments
-	}
-
-	selected, failure := discoverSelection(ctx, discovery, opts)
-	if failure != nil {
-		return nil, failure.write(format, stdout, stderr)
-	}
-	return selected, 0
+	return *opts.Output
 }
 
-func discoverSelection(ctx context.Context, discovery deviceDiscovery, opts SelectionOptions) (*adb.Device, *failure) {
+// ValidateSelectionOptions checks parsed flags before the caller starts ADB.
+// It renders argument errors and returns their exit status, or zero on success.
+func ValidateSelectionOptions(opts SelectionOptions, stdout, stderr io.Writer) int {
+	format := opts.outputFormat()
+	if format != "text" && format != "json" {
+		_, _ = fmt.Fprintf(stderr, "invalid --output %q. Use text or json\n", format)
+		return exitArguments
+	}
 	if opts.ADBHost != nil || opts.ADBPort != nil {
-		return nil, &failure{
+		invalid := failure{
 			exit:    exitArguments,
 			Code:    string(device.InvalidArguments),
 			Message: "--adb-host and --adb-port are only supported by device list",
 		}
+		return invalid.write(format, stdout, stderr)
 	}
 	if err := opts.Target.Validate(); err != nil {
-		return nil, selectionFailure(err)
+		return selectionFailure(err).write(format, stdout, stderr)
 	}
+	return 0
+}
+
+// SelectDevice validates flags and selects a row from discovery. Device-scoped
+// commands must validate options before starting the managed server and use its
+// discovery results. A selected row identifies a candidate for transport checks
+// and leaves output to the command's result renderer.
+func SelectDevice(ctx context.Context, discovery deviceDiscovery, opts SelectionOptions, stdout, stderr io.Writer) (*adb.Device, int) {
+	if code := ValidateSelectionOptions(opts, stdout, stderr); code != 0 {
+		return nil, code
+	}
+	selected, failure := discoverSelection(ctx, discovery, opts.Target)
+	if failure != nil {
+		return nil, failure.write(opts.outputFormat(), stdout, stderr)
+	}
+	return selected, 0
+}
+
+func discoverSelection(ctx context.Context, discovery deviceDiscovery, target device.SelectionOptions) (*adb.Device, *failure) {
 	if failure := interruption(ctx); failure != nil {
 		return nil, failure
 	}
@@ -65,7 +79,7 @@ func discoverSelection(ctx context.Context, discovery deviceDiscovery, opts Sele
 	if err != nil {
 		return nil, &failure{exit: exitExecution, Code: "adb_failed", Message: err.Error()}
 	}
-	selected, err := device.Select(rows, opts.Target)
+	selected, err := device.Select(rows, target)
 	if failure := interruption(ctx); failure != nil {
 		return nil, failure
 	}

@@ -2,6 +2,7 @@
 
 Status: Internal device selection and error rendering are implemented for parsed flags. Public commands remain proposed for v0.1.0.
 
+The CLI can check parsed selection flags and render argument errors before starting ADB.
 The selection helper accepts a discovery source and returns a selected row or renders an error.
 Future device-scoped commands must supply managed discovery and enforce transport continuity before sending any device service.
 Fake-runner tests exercise selection and error rendering with ordinary device list data.
