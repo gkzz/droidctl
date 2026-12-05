@@ -3,7 +3,10 @@
 
 import argparse
 import os
+import platform
 import re
+import select
+import shutil
 import socket
 import struct
 import subprocess
@@ -13,7 +16,9 @@ from contextlib import closing
 
 PACKET = struct.Struct("<6I")
 TIMEOUT = 8
-SERVICE = "shell:echo droidctl-probe"
+STALE_SERVICE = "shell:echo droidctl-stale"
+FRESH_SERVICE = "shell:echo droidctl-fresh"
+PEER_OBSERVATION_SECONDS = 0.25
 BANNER = b"device::ro.product.name=synthetic;ro.product.device=synthetic;"
 
 
@@ -143,17 +148,8 @@ def observe_reconnect(path, tcp, address, before, tracker, pinned):
         if before != after:
             raise RuntimeError("The reconnect did not retain the transport ID")
 
-        try:
-            request(pinned, SERVICE)
-        except (EOFError, ConnectionResetError, BrokenPipeError, RequestRejected) as exc:
-            print(f"Old selected socket rejected service: {type(exc).__name__}")
-        else:
-            raise RuntimeError("The old selected socket accepted a service request")
-
-        with smart_socket(path) as fresh:
-            request(fresh, f"host:transport-id:{before}")
-            expect_peer_service(fresh, second)
-            print("Fresh selection reached the second TCP connection before tracker read")
+        verify_replacement_peer(path, second, pinned, before)
+        print("Fresh selection reached the second TCP connection before tracker read")
 
         states = []
         for _ in range(10):
@@ -167,13 +163,49 @@ def observe_reconnect(path, tcp, address, before, tracker, pinned):
             raise RuntimeError("Expected a disconnect snapshot followed by reconnect")
 
 
-def expect_peer_service(conn, peer):
-    send_request(conn, SERVICE)
+def receive_peer_packet(peer, received):
     command, local_id, payload = read_packet(peer)
-    if command != b"OPEN" or payload.rstrip(b"\0") != SERVICE.encode("ascii"):
-        raise RuntimeError("Expected a service OPEN on the replacement connection")
-    send_packet(peer, b"OKAY", 1, local_id)
-    expect_okay(conn)
+    service = payload.rstrip(b"\0")
+    if command == b"OPEN":
+        received.append(service)
+        print(f"Replacement peer received OPEN: {service!r}", flush=True)
+    return command, local_id, service
+
+
+def observe_peer(peer, received):
+    deadline = time.monotonic() + PEER_OBSERVATION_SECONDS
+    while select.select([peer], [], [], max(0, deadline - time.monotonic()))[0]:
+        receive_peer_packet(peer, received)
+        if time.monotonic() >= deadline:
+            break
+
+
+def verify_replacement_peer(path, peer, pinned, fresh_id):
+    received = []
+    try:
+        request(pinned, STALE_SERVICE)
+    except (EOFError, ConnectionResetError, BrokenPipeError, RequestRejected) as exc:
+        print(f"Old selected socket rejected service: {type(exc).__name__}")
+    else:
+        raise RuntimeError("The old selected socket accepted a service request")
+
+    observe_peer(peer, received)
+    if received:
+        raise RuntimeError(f"Replacement peer received a request before fresh selection: {received!r}")
+
+    with smart_socket(path) as fresh:
+        request(fresh, f"host:transport-id:{fresh_id}")
+        send_request(fresh, FRESH_SERVICE)
+        command, local_id, service = receive_peer_packet(peer, received)
+        if command != b"OPEN" or service != FRESH_SERVICE.encode("ascii"):
+            raise RuntimeError("Expected the fresh service OPEN on the replacement connection")
+        send_packet(peer, b"OKAY", 1, local_id)
+        expect_okay(fresh)
+
+    observe_peer(peer, received)
+    if received != [FRESH_SERVICE.encode("ascii")]:
+        raise RuntimeError(f"Unexpected replacement peer OPEN sequence: {received!r}")
+    print("Replacement peer received only the fresh OPEN in the observation window")
 
 
 def notify_emulator(path, port):
@@ -210,12 +242,6 @@ def probe_emulator_registration(path, tcp):
                 print(f"Emulator-labeled transport IDs before and after registration: {before}, {after}")
                 if before == after:
                     raise RuntimeError("Emulator registration kept the original transport ID")
-                try:
-                    request(pinned, SERVICE)
-                except (EOFError, ConnectionResetError, BrokenPipeError, RequestRejected) as exc:
-                    print(f"Old selected socket rejected service: {type(exc).__name__}")
-                else:
-                    raise RuntimeError("The old selected socket accepted a service request")
                 with smart_socket(path) as fresh:
                     try:
                         request(fresh, f"host:transport-id:{before}")
@@ -223,10 +249,7 @@ def probe_emulator_registration(path, tcp):
                         print("Fresh smart socket rejected the original transport ID")
                     else:
                         raise RuntimeError("Original transport ID was still selectable")
-                with smart_socket(path) as fresh:
-                    request(fresh, f"host:transport-id:{after}")
-                    expect_peer_service(fresh, second)
-                    print("Only the new ID reached the synthetic replacement peer")
+                verify_replacement_peer(path, second, pinned, after)
 
 
 def main():
@@ -237,6 +260,18 @@ def main():
         help="compare IDs across explicit local-emulator registrations",
     )
     options = parser.parse_args()
+    adb = shutil.which("adb")
+    if adb is None:
+        parser.error("adb is required on PATH")
+    adb = os.path.abspath(adb)
+    mode = "emulator-registration" if options.emulator_registration else "tcp-reconnect"
+    print(f"Probe mode: {mode}")
+    print(f"Host: {platform.system()} {platform.machine()}")
+    print(f"ADB executable: {adb}")
+    banner = subprocess.check_output([adb, "version"], text=True, timeout=TIMEOUT)
+    for line in banner.splitlines():
+        if line.startswith("Version "):
+            print(f"Platform-Tools {line}")
     with tempfile.TemporaryDirectory(prefix="adb-pin-", dir="/tmp") as directory:
         with socket.socket() as tcp, socket.socket(socket.AF_UNIX) as listener:
             tcp.bind(("127.0.0.1", 0))
@@ -254,27 +289,37 @@ def main():
                 ADB_MDNS_AUTO_CONNECT="",
             )
             fd = listener.fileno()
-            server = subprocess.Popen(
-                ["adb", "-L", f"acceptfd:{fd}", "server", "nodaemon"],
-                pass_fds=(fd,),
-                env=env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            try:
-                if options.emulator_registration:
-                    probe_emulator_registration(path, tcp)
-                else:
-                    probe(path, tcp, address)
-            finally:
-                server.terminate()
-                try:
-                    server.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    server.kill()
-                    server.wait()
-                print("Owned ADB server stopped and reaped")
+            with tempfile.TemporaryFile() as log:
+                run_server(adb, fd, env, log, path, tcp, address, options.emulator_registration)
+
+
+def run_server(adb, fd, env, log, path, tcp, address, emulator_registration):
+    server = subprocess.Popen(
+        [adb, "-L", f"acceptfd:{fd}", "server", "nodaemon"],
+        pass_fds=(fd,),
+        env=env,
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    try:
+        if emulator_registration:
+            probe_emulator_registration(path, tcp)
+        else:
+            probe(path, tcp, address)
+    except Exception:
+        end = log.seek(0, os.SEEK_END)
+        log.seek(max(0, end - 8192))
+        print("ADB server log tail:", log.read().decode(errors="replace"), sep="\n")
+        raise
+    finally:
+        server.terminate()
+        try:
+            server.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            server.kill()
+            server.wait()
+        print("Owned ADB server stopped and reaped")
 
 
 if __name__ == "__main__":

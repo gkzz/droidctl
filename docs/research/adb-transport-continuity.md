@@ -35,7 +35,9 @@ python3 scripts/research/adb-transport-continuity.py
 
 The probe uses a temporary home and a private inherited Unix listener. It sets `ADB_LOCAL_TRANSPORT_MAX_PORT=0` and clears `ADB_MDNS_AUTO_CONNECT`.
 It reads the `host:connect` status, completes the peer's `CNXN` handshake, and then reads the response body.
-The peer acknowledges the synthetic service request without executing it.
+The peer acknowledges synthetic service requests without executing them.
+The probe prints the ADB executable, Platform-Tools build, host OS and architecture, and probe mode.
+On failure it prints the last 8 KiB of the private server log.
 On completion or an exception, the probe terminates and reaps its own ADB child. It kills that child if termination exceeds the timeout.
 
 Representative output from Platform-Tools 37.0.1 build `15733141` on WSL2:
@@ -44,6 +46,8 @@ Representative output from Platform-Tools 37.0.1 build `15733141` on WSL2:
 ADB server protocol: 0029
 Transport IDs before and after reconnect: 1, 1
 Old selected socket rejected service: EOFError
+Replacement peer received OPEN: b'shell:echo droidctl-fresh'
+Replacement peer received only the fresh OPEN in the observation window
 Fresh selection reached the second TCP connection before tracker read
 Tracker snapshots read after the service request: non-online, non-online, online
 Owned ADB server stopped and reaped
@@ -63,14 +67,19 @@ The probe sends `host:emulator:<port>` to its private ADB server.
 It closes the first synthetic peer's connection and waits until the server removes that transport from its device list. It then registers the same port again.
 ADB handles this notification through its local transport discovery path. [AOSP emulator notification handler][emulator-notify]
 
+Both loopback modes use distinct markers for requests on the stale and fresh smart sockets.
+The replacement peer records incoming `OPEN` packets and expects the fresh marker alone.
+The observation includes a 250 ms window before the fresh request and another 250 ms window after the fresh socket closes.
+
 Representative output from three runs with Platform-Tools 37.0.1 build `15733141` on WSL2:
 
 ```text
 ADB server protocol: 0029
 Emulator-labeled transport IDs before and after registration: 1, 2
-Old selected socket rejected service: EOFError
 Fresh smart socket rejected the original transport ID
-Only the new ID reached the synthetic replacement peer
+Old selected socket rejected service: EOFError
+Replacement peer received OPEN: b'shell:echo droidctl-fresh'
+Replacement peer received only the fresh OPEN in the observation window
 Owned ADB server stopped and reaped
 ```
 
@@ -113,21 +122,31 @@ Direct smart socket requests read build properties using a single connection per
 | Emulator configuration | The ABI was `x86_64`. The running AVD profile, hardware settings, and launch options remain unverified. |
 | Locale | The product locale was `en-US` and the persisted locale property was empty. The effective UI locale remains unverified. |
 
-This check used the existing server. Managed discovery, coexistence with Android Studio, and emulator disconnect and reconnect remain unverified.
+This initial check used the existing server and recorded discovery and build properties.
+See [Dedicated Windows emulator restart](#dedicated-windows-emulator-restart) for the later restart test.
+Automatic reconnect, managed discovery, and coexistence with Android Studio remain unverified.
 USB discovery and reconnect, macOS behavior, and orphan impact on USB or CI resources also remain unverified.
 
 ### Dedicated Windows emulator restart
 
 The Windows probe used Platform-Tools 37.0.1 build `15733141` and Android Emulator 37.2.13.0 build `16740729`.
-The Pixel 9 AVD used the Google APIs x86-64 Android 37.0 system image, four virtual CPUs, and 2048 MiB of RAM.
+The Pixel 9 AVD used SDK package `system-images;android-37.0;google_apis;x86_64`, four virtual CPUs, and 2048 MiB of RAM.
+The AVD configuration identifies the image package. The installed package revision was not recorded.
 The guest reported API 37, build `CE2A.260420.051.A3`, ABI `x86_64`, and product locale `en-US`. Its persisted locale property was empty.
 
 1. Start a dedicated ADB server with `adb.exe -P 15037 server nodaemon`. Use `host:devices-l` to verify that its device list is empty.
 2. Set `ADB_SERVER_SOCKET=tcp:127.0.0.1:15037` and `ANDROID_ADB_SERVER_PORT=15037` for the test emulator process.
-3. Start the test AVD with `-port 5584 -read-only -no-snapshot -no-window -no-audio -no-boot-anim`. If needed, send `host:emulator:5585` to the dedicated server.
-4. Read the transport ID from `host:devices-l`. Select that ID on a smart socket and leave the socket open. For each build property, open another socket, select the ID, and read the property on that socket.
+3. In PowerShell with the test endpoint configured above, start the AVD with the following command.
+
+   ```powershell
+   emulator.exe -avd Pixel_9 -port 5584 -read-only -no-snapshot -no-window -no-audio -no-boot-anim
+   ```
+
+4. Poll `host:devices-l`. The harness could send `host:emulator:5585` to the dedicated server if the guest port was listening and the emulator was still absent.
+   Select the listed ID with `host:transport-id:<id>` and leave that socket open. On separate selected sockets, read build properties with `shell:getprop`.
 5. Stop the test emulator and wait until the server removes its transport from the device list. Restart the same AVD on the same port and keep the ADB server running.
-6. Try a read on the original socket and try selecting the old ID on a fresh socket. Select the new ID and read the build property on another socket. Stop the test emulator and server, then check that their ports are free.
+6. Send `shell:getprop ro.build.id` on the original socket and try selecting the old ID on a fresh socket.
+   Select the new ID and send the same read on another socket. Stop the test emulator and server, then check that their ports are free.
 
 | Check | Observation |
 | --- | --- |
@@ -135,6 +154,10 @@ The guest reported API 37, build `CE2A.260420.051.A3`, ABI `x86_64`, and product
 | Previously selected socket | The build property request failed. |
 | Original ID on a new socket | The server rejected the old ID. |
 | New ID on a new socket | The server accepted the new ID and returned the build property on the same socket. |
+
+The Windows harness recorded the parsed IDs and the success or rejection of each request.
+The raw device lists, registration trigger for each boot, and exact old socket error were not recorded.
+The peer-side `OPEN` evidence above comes from the synthetic probe.
 
 This probe used a dedicated Windows ADB server with a TCP listener and explicitly stopped and restarted the emulator.
 Coexistence with a managed Unix listener, rediscovery without an observed gap, and disconnect during request dispatch still need verification.
