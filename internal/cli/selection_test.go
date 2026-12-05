@@ -105,6 +105,65 @@ func TestSelectDeviceAmbiguity(t *testing.T) {
 	}
 }
 
+func TestSelectDeviceDiscoveryFailure(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		result     executor.Result
+		err        error
+		message    string
+		diagnostic string
+	}{
+		{
+			name: "subprocess failure",
+			result: executor.Result{
+				Stdout: []byte("List of devices attached\nemulator-5554 device transport_id:1\n"),
+				Stderr: []byte("error: cannot connect to daemon\x1b\n"),
+			},
+			err:        errors.New("exit status 1"),
+			message:    "adb devices -l: exit status 1",
+			diagnostic: `ADB stderr: "error: cannot connect to daemon\x1b"`,
+		},
+		{
+			name:    "parse failure",
+			result:  executor.Result{Stdout: []byte("List of devices attached\nemulator-5554 device transport_id:1\nmalformed-row\n")},
+			message: "line 3: missing device state",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, format := range []string{"text", "json"} {
+				t.Run(format, func(t *testing.T) {
+					client, err := adb.New(runFunc(func(context.Context, executor.Request) (executor.Result, error) {
+						return tt.result, tt.err
+					}), adb.Config{Host: new("localhost"), Port: new("5037")})
+					if err != nil {
+						t.Fatal(err)
+					}
+					var stdout, stderr bytes.Buffer
+					opts := SelectionOptions{Target: device.SelectionOptions{Serial: new("emulator-5554")}, Output: &format}
+					selected, code := SelectDevice(t.Context(), client, opts, &stdout, &stderr)
+					if selected != nil || code != 3 {
+						t.Fatalf("selected = %v, exit = %d, want nil and 3", selected, code)
+					}
+					message := tt.message
+					if tt.diagnostic != "" {
+						message += "; " + tt.diagnostic
+					}
+					if format == "json" {
+						checkJSONError(t, stdout.String(), "adb_failed", nil, message)
+						if stderr.Len() != 0 {
+							t.Errorf("stderr = %q", stderr.String())
+						}
+						return
+					}
+					if stdout.Len() != 0 || !strings.Contains(stderr.String(), message) {
+						t.Errorf("stdout = %q, stderr = %q, want empty stdout and stderr containing %q", stdout.String(), stderr.String(), message)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestSelectionValidation(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
@@ -116,8 +175,11 @@ func TestSelectionValidation(t *testing.T) {
 		{"dismiss without serial", SelectionOptions{Target: device.SelectionOptions{RequireSerial: true}}, "device serial is required"},
 		{"explicit empty host", SelectionOptions{ADBHost: new("")}, "--adb-host and --adb-port are only supported by device list"},
 		{"explicit port", SelectionOptions{ADBPort: new("5037")}, "--adb-host and --adb-port are only supported by device list"},
-		{"invalid output", SelectionOptions{Output: new("yaml")}, "Use text or json"},
-		{"empty output", SelectionOptions{Output: new("")}, "Use text or json"},
+		{"non-empty host", SelectionOptions{ADBHost: new("localhost")}, "--adb-host and --adb-port are only supported by device list"},
+		{"empty port", SelectionOptions{ADBPort: new("")}, "--adb-host and --adb-port are only supported by device list"},
+		{"text validation", SelectionOptions{Output: new("text"), Target: device.SelectionOptions{Serial: new("")}}, "a non-empty device serial is required"},
+		{"invalid output", SelectionOptions{Output: new("yaml")}, `invalid --output "yaml". Use text or json`},
+		{"empty output", SelectionOptions{Output: new("")}, `invalid --output "". Use text or json`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			textError := tt.opts.Output != nil
@@ -130,7 +192,7 @@ func TestSelectionValidation(t *testing.T) {
 					t.Fatalf("exit = %d, want 2", code)
 				}
 				if textError {
-					if stdout != "" || !strings.Contains(stderr, tt.message) {
+					if stdout != "" || stderr != tt.message+"\n" {
 						t.Errorf("stdout = %q, stderr = %q", stdout, stderr)
 					}
 					return
@@ -184,6 +246,7 @@ func TestSelectDeviceOutcome(t *testing.T) {
 		{name: "discovery failed", err: errors.New("ADB response was malformed"), code: 3, kind: "adb_failed", message: "ADB response was malformed"},
 		{name: "step deadline", err: context.DeadlineExceeded, code: 3, kind: "adb_failed"},
 		{name: "cancelled during discovery", end: context.Canceled, err: errors.New("ADB stopped"), code: 130, kind: "cancelled"},
+		{name: "cancelled with usable rows", end: context.Canceled, rows: []adb.Device{{Serial: "one", State: "device"}}, code: 130, kind: "cancelled"},
 		{name: "deadline before discovery", end: context.DeadlineExceeded, code: 124, kind: "timeout"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

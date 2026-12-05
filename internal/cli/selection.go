@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/gkzz/droidctl/internal/adb"
 	"github.com/gkzz/droidctl/internal/device"
@@ -77,7 +78,14 @@ func discoverSelection(ctx context.Context, discovery deviceDiscovery, target de
 		return nil, failure
 	}
 	if err != nil {
-		return nil, &failure{exit: exitExecution, Code: "adb_failed", Message: err.Error()}
+		message := err.Error()
+		var listErr *adb.ListError
+		if errors.As(err, &listErr) {
+			if diagnostic := strings.TrimSpace(listErr.Stderr); diagnostic != "" {
+				message += fmt.Sprintf("; ADB stderr: %q", diagnostic)
+			}
+		}
+		return nil, &failure{exit: exitExecution, Code: "adb_failed", Message: message}
 	}
 	selected, err := device.Select(rows, target)
 	if failure := interruption(ctx); failure != nil {

@@ -5,7 +5,9 @@ Status: Internal device selection and error rendering are implemented for parsed
 The CLI can check parsed selection flags and render argument errors before starting ADB.
 The selection helper accepts a discovery source and returns a selected row or renders an error.
 Future device-scoped commands must supply managed discovery and enforce transport continuity before sending any device service.
-Fake-runner tests exercise selection and error rendering with ordinary device list data.
+Fake-runner tests exercise selection and error rendering with successful, failed, and malformed device list results.
+Device list execution errors include captured ADB stderr in the message when it contains text.
+The CLI quotes the diagnostic to escape control characters.
 
 Parse arguments and render results in `internal/cli/`. Wire dependencies in `cmd/droidctl/main.go`.
 
