@@ -70,6 +70,7 @@ ADB handles this notification through its local transport discovery path. [AOSP 
 Both loopback modes use distinct markers for requests on the stale and fresh smart sockets.
 The replacement peer records incoming `OPEN` packets and expects the fresh marker alone.
 The observation includes a 250 ms window before the fresh request and another 250 ms window after the fresh socket closes.
+The result describes packets received within those windows. Transport continuity outside those windows remains unverified.
 
 Representative output from three runs with Platform-Tools 37.0.1 build `15733141` on WSL2:
 
@@ -128,6 +129,12 @@ Automatic reconnect, managed discovery, and coexistence with Android Studio rema
 USB discovery and reconnect, macOS behavior, and orphan impact on USB or CI resources also remain unverified.
 
 ### Dedicated Windows emulator restart
+
+Linux and macOS are the initial targets for v0.1.0. Native Windows and interoperability between WSL2 and a Windows-hosted ADB server are outside the current support scope. [Release roadmap](../roadmap.md)
+
+The Windows ADB and Android Emulator observations are exploratory. The harness used a dedicated Windows ADB server and did not run the droidctl managed server. The WSL2 loopback probes used a Linux ADB executable and a private Unix listener.
+
+Run the next managed discovery and transport continuity tests on Linux and macOS. The v0.1.0 release criteria do not require further Windows testing.
 
 The Windows probe used Platform-Tools 37.0.1 build `15733141` and Android Emulator 37.2.13.0 build `16740729`.
 The Pixel 9 AVD used SDK package `system-images;android-37.0;google_apis;x86_64`, four virtual CPUs, and 2048 MiB of RAM.
