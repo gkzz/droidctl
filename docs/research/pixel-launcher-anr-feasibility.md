@@ -78,14 +78,15 @@ These steps and command examples await device validation.
 | Mode | Purpose |
 | --- | --- |
 | Headless dedicated AVD with `-no-window` | Reproduce the original CI failure |
-| Dedicated AVD with a GUI | Verify manual dismissal with the emulator window. Record removal of `-no-window` and any other configuration differences. |
+| Dedicated AVD with a GUI | Reproduce the dialog in a separate GUI trial before manual dismissal. Record removal of `-no-window` and other configuration differences. |
 | Headless dedicated AVD with operator-issued ADB input | Candidate for manual dismissal when an operator can inspect fresh evidence and explicitly target the isolated AVD |
 
-1. Start in a disposable Linux x86-64 host or VM with emulator acceleration. Check out the incident commit. Follow the pinned workflow's mise and JDK setup, Android CLI installer, `make setup-android-sdk`, and Flutter installer. Confirm Maestro 2.12.1.
-2. Use the historical image revision and Emulator build if verified copies are available. Check the installed image package and revision against the CI log before booting. Record a different or unconfirmed revision as a comparison, along with any CPU architecture or Emulator build differences.
-3. Create and boot the dedicated Pixel 9 AVD with the historical boot options for the headless trial. Set English (United States). Confirm the AVD name, private ADB endpoint, and explicit serial before sending device commands. Use upstream defaults only when the endpoint and ports belong to this run.
-4. From the incident checkout, use `make build-demo-app` and `make install-android-apps`. Set the dedicated endpoint and serial in `local/android.env`. Ensure the endpoint exposes only the dedicated AVD because the historical Maestro task omits a device selector.
-   Set `ANDROID_VERSION=17`, `E2E_LOCALE=en`, `E2E_FLOW=unicode`, and `E2E_REQUIRE_SCREENSHOT_BASELINE=true`. Run one first attempt per fresh boot using `mise run maestro:test-android` directly. The historical wrapper retried once on a `deviceInfo` disconnect. If testing that branch separately, save both attempt directories and both exit codes.
+1. Start in a disposable Linux x86-64 host or VM with emulator acceleration. Check out the incident commit. Follow the pinned workflow's mise and JDK setup, Android CLI installer, and Flutter installer. Confirm Maestro 2.12.1.
+2. Set `API_LEVEL=37.0`, `TARGET=google_apis_ps16k`, `ARCH=x86_64`, `COMPILE_SDK=36`, and `NDK_VERSION=28.2.13676358` before `make setup-android-sdk`. Use verified copies of the historical image revision and Emulator build when available. Record any different or unconfirmed revision, CPU architecture, or Emulator build as a comparison.
+3. Set up the owned ADB endpoint and export `ADB_SERVER_SOCKET` before running the boot helper. Use a dedicated AVD home and reserve the emulator ports for this run. Create and boot the Pixel 9 AVD with the historical options and `E2E_LOCALE=en`. The upstream helper restarts adbd and reboots Android to apply the locale, so use it only on the dedicated AVD.
+4. Before installing the demo app, set `ADB_SERVER_SOCKET` and `ANDROID_EMULATOR_SERIAL` in `local/android.env` and export `ANDROID_SERIAL` with that same serial. Confirm the dedicated AVD is online and is the only target on the owned endpoint. The pinned installer uses `adb install` without `-s`, and the Maestro task omits a device selector.
+   Run `make build-demo-app` and `make install-android-apps` from the incident checkout. Set `ANDROID_VERSION=17`, `E2E_LOCALE=en`, `E2E_FLOW=unicode`, and `E2E_REQUIRE_SCREENSHOT_BASELINE=true`.
+   Run the first attempt once per fresh boot using `mise run maestro:test-android` directly. The historical wrapper retried once on a `deviceInfo` disconnect. If testing that branch separately, save both attempt directories and both exit codes.
 5. Limit the investigation to three fresh-boot trials. The historical 45-minute timeout covered the entire CI job. Set a separate research job budget that reserves time for evidence and cleanup, with bounded boot and flow execution.
 6. Record per trial the tool builds, image revision and fingerprint, host and guest CPU and RAM, display, locale, Launcher package and version, AVD name, endpoint, logs, exit code, and outcome. Count a match when the first `Input/Keyboard` action fails with the visible Pixel Launcher ANR over the demo app. Record other dialogs, absent dialogs, and incomplete observations separately. Label induced cases separately.
 7. Skip the historical shutdown step until evidence capture and any manual verification finish. Preserve the first failure's logs and Maestro output in a private directory before rerunning anything. Keep the evidence through review. The original CI artifact retained files for one day. For authorized sanitized uploads, record a retention period that covers review under the repository's retention policy.
@@ -96,6 +97,8 @@ These steps and command examples await device validation.
 Use an owner-only local directory. Record capture start and end times in UTC and mark each file with the trial and phase.
 Capture a screenshot first, then a fresh hierarchy and bounded logcat. Collect metadata before the trial where possible.
 A screenshot and hierarchy are sequential observations, so record discrepancies in foreground state.
+For each research ADB invocation below, export the owned `ADB_SERVER_SOCKET` and pass `-s "$ANDROID_EMULATOR_SERIAL"` after `adb`.
+Confirm both values before each capture or input and stop if the target is uncertain.
 
 | Artifact | Proposed collection on the dedicated endpoint and serial |
 | --- | --- |
@@ -117,6 +120,7 @@ The dialog's owning package may differ from the affected app. Shared framework I
 
 Reserve the AVD for one operator and pause other automation. Before input, recheck the target, foreground, and dialog in a fresh hierarchy and screenshot.
 Require one enabled, clickable Close app control with valid bounds on the expected display.
+Record the foreground context expected after dismissal before sending input.
 Save the exact revalidated XML and stop if the target changed or evidence could not be saved.
 
 - **GUI:** Click Close app once in the dedicated emulator window after confirming it matches the saved observation.
