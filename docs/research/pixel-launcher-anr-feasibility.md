@@ -30,7 +30,7 @@ The Japanese job in the same run passed, which gives one comparison without esta
 
 The screenshot shows the title “Pixel Launcher isn't responding” and the actions “Close app” and “Wait”.
 The upstream issue reports `android:id/alertTitle`, `android:id/aerr_close`, and `android:id/aerr_wait` from Maestro hierarchy JSON.
-The [artifact](https://github.com/gkzz/maestro-playground/actions/runs/46159601678/artifacts/15269550505) upload appears in the job log with a one-day retention setting. Its API lookup returned HTTP 404.
+The [artifact](https://github.com/gkzz/maestro-playground/actions/runs/46159601678/artifacts/15269550505) upload appears in the job log with `retention-days: 1`. Its API lookup returned HTTP 404. Expiry is possible, and the response leaves the cause unknown.
 The raw hierarchy, dialog package, class, enabled and clickable state, bounds, and control uniqueness remain unverified.
 Maestro JSON also leaves open what `uiautomator dump` exposes on that image.
 
@@ -58,10 +58,17 @@ A macOS device-validation host was unavailable. droidctl CI runs host checks on 
 
 ## Dedicated host plan
 
-The first candidate is a manually triggered research workflow on a GitHub-hosted Linux x86-64 runner.
+The first candidate is a `workflow_dispatch` research workflow on a GitHub-hosted Ubuntu x86-64 runner, separate from regular PR CI.
 The original job used a hosted runner. GitHub documents Android hardware acceleration on hosted Linux.
 Verify the selected runner and SDK in the research job. [GitHub-hosted runners reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#supported-runners-and-hardware-resources)
-Use an exclusive Linux host with a desktop session for GUI verification if hosted headless evidence cannot support a manual action.
+The original job enabled KVM before starting the emulator.
+
+| Host | Role |
+| --- | --- |
+| GitHub-hosted Ubuntu x86-64 | First candidate for matching the original headless CI setup |
+| Dedicated Linux x86-64 host or VM with KVM | Alternative for a matching setup or a GUI trial with a desktop session |
+| Supported macOS host | Comparison when the host, image, or emulator build differs |
+| Windows Emulator | Reference only, outside v0.1.0 support |
 
 Before allocating trials, verify KVM access, emulator acceleration, and availability of the exact SDK image and emulator build.
 Check which pinned upstream setup steps can be reused on a disposable runner.
@@ -89,8 +96,9 @@ These steps and command examples await device validation.
    Run the first attempt once per fresh boot using `mise run maestro:test-android` directly. The historical wrapper retried once on a `deviceInfo` disconnect. If testing that branch separately, save both attempt directories and both exit codes.
 5. Limit the investigation to three fresh-boot trials. The historical 45-minute timeout covered the entire CI job. Set a separate research job budget that reserves time for evidence and cleanup, with bounded boot and flow execution.
 6. Record per trial the tool builds, image revision and fingerprint, host and guest CPU and RAM, display, locale, Launcher package and version, AVD name, endpoint, logs, exit code, and outcome. Count a match when the first `Input/Keyboard` action fails with the visible Pixel Launcher ANR over the demo app. Record other dialogs, absent dialogs, and incomplete observations separately. Label induced cases separately.
-7. Skip the historical shutdown step until evidence capture and any manual verification finish. Preserve the first failure's logs and Maestro output in a private directory before rerunning anything. Keep the evidence through review. The original CI artifact retained files for one day. For authorized sanitized uploads, record a retention period that covers review under the repository's retention policy.
-8. On completion or timeout, close only the emulator and ADB server owned by the run. Remove the run's temporary resources and keep the saved evidence under its retention rules.
+7. Save the first exit code, logs, and Maestro output in a private directory before retrying or attempting recovery. The pinned workflow always stops the emulator before artifact upload. Reuse its setup steps and defer shutdown until live capture, manual verification, and post-action capture finish.
+8. On completion, timeout, or cancellation, keep complete evidence already saved and record missing captures. Close only the emulator and ADB server owned by the run, then remove its temporary resources.
+9. Keep the original captures private through review. For authorized sanitized uploads after cleanup, choose and record a retention period that covers review under the repository's retention policy.
 
 ## Evidence and manual verification
 
@@ -119,13 +127,13 @@ The dialog's owning package may differ from the affected app. Shared framework I
 ### Manual dismissal and outcome
 
 Reserve the AVD for one operator and pause other automation. Before input, recheck the target, foreground, and dialog in a fresh hierarchy and screenshot.
-Require one enabled, clickable Close app control with valid bounds on the expected display.
+Require a unique dialog, evidence of the affected app, and one visible, enabled, clickable Close app control with valid bounds on the expected display.
 Record the foreground context expected after dismissal before sending input.
 Save the exact revalidated XML and stop if the target changed or evidence could not be saved.
 
 - **GUI:** Click Close app once in the dedicated emulator window after confirming it matches the saved observation.
 - **Headless:** Proceed only when an operator can confirm the same dialog and control from fresh evidence on the dedicated endpoint and serial. The operator may issue one `adb shell input tap` using its revalidated bounds. Skip input if observation or targeting is uncertain.
-- Save a fresh hierarchy and screenshot immediately afterward. Record observation times and the expected foreground context. If input delivery is uncertain, record an unverified outcome and stop.
+- Use coordinates only from the current revalidated hierarchy. Leave uncertain input unverified and skip any repeat action. Save a fresh hierarchy and screenshot after input if the original target can still be confirmed.
 
 | Post-action observation | Research outcome |
 | --- | --- |
@@ -141,7 +149,8 @@ Record dialog disappearance, Launcher usability, and the outcome of any later E2
 The manual procedure records what an operator could establish. The [product dismissal contract](../specs/anr.md#dismissal) requires same-transport revalidation and publication of the exact pre-action XML.
 It allows one tap and caps host processing at one second from receipt of the last XML byte to tap dispatch, including cleanup and evidence publication.
 It requires up to three fresh observations at least 250 ms apart within 10 seconds and the command deadline.
-A product outcome requires saved fresh evidence. Record capture and action timing during research to assess whether those product limits are practical.
+A product outcome requires saved fresh evidence. Record the times of capture, XML receipt, operator confirmation, input, and each post-action observation.
+Use those measurements to assess the product timing limits. A successful manual trial leaves the one-second dispatch budget and transport continuity to separate validation.
 
 ### Evidence provenance and fixtures
 
@@ -156,7 +165,7 @@ A product outcome requires saved fresh evidence. Record capture and action timin
 | Unverified hypothesis | A candidate interpretation of source or UI structure awaiting device evidence |
 
 Save sanitized copies under `testdata/anr/pixel-launcher/` once captured.
-Include positive, post-dismissal, and normal snapshots with provenance and redactions.
+Keep sanitized fixtures distinct from raw captures. Record capture time, source revision, environment, trial and phase, and redactions with each fixture.
 Review logs, screenshots, and XML for account data, secrets, and device identifiers before sharing.
 Recovery profile verification requires evidence from a documented emulator run.
 
