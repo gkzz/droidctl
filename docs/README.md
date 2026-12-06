@@ -6,6 +6,7 @@
 - [Testing strategy](testing.md)
 - [Writing documentation](writing.md)
 - [Architecture](architecture.md)
+- [Design principles](design-principles.md)
 - [Roadmap and release checklist](roadmap.md)
   - [Implementation order](roadmap.md#implementation-order)
 - [Extensions](extensions/README.md)

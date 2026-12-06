@@ -20,7 +20,7 @@ Use operating system, ADB, and Go standard library mechanisms when they meet the
 
 Limit changes to the resources and operations the command needs. Distinguish resources that droidctl creates and owns from resources that belong to users or other tools.
 
-Require explicit authorization under the command contract before terminating an existing ADB server, resetting a device, or changing permissions on an existing path. Apply the same rule to global environment changes, helper installation, and changes to emulator or system security settings.
+Require explicit authorization under the command contract before droidctl terminates an existing ADB server, resets a device, or changes permissions on an existing path. Apply the same rule to global environment changes, helper installation, and changes to emulator or system security settings. The installed ADB client can still replace an incompatible server during [device discovery](specs/adb.md).
 
 ## Justify and document deviations
 
@@ -30,7 +30,7 @@ Scale the explanation to the change. Record behavioral requirements in the relev
 
 ## Use proportionate safeguards
 
-droidctl targets developer-controlled local environments and continuous integration (CI) runners. The caller or administrator configures the host, workspace, and execution account. Isolation between mutually untrusted users or workloads falls outside that scope.
+droidctl targets developer-controlled local environments and continuous integration (CI) runners. The caller or administrator configures the host, workspace, and execution account. General isolation between mutually untrusted users or workloads falls outside that scope. The [diagnostics specification](specs/diagnostics.md#output-directory-and-files) still requires owner-only access to diagnostic evidence where supported.
 
 Base safeguards on supported environments, use cases, and documented threats.
 
