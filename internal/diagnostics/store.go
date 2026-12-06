@@ -49,13 +49,16 @@ func reservationError(op, path string, err error) error {
 	return &os.PathError{Op: op, Path: path, Err: err}
 }
 
-func (s *store) stillAt(path string) bool {
+func (s *store) stillAt(path string) (bool, error) {
 	name, err := os.Lstat(strings.TrimRight(path, "/"))
 	if err != nil {
-		return false
+		return false, err
 	}
 	pinned, err := s.dir.Stat(".")
-	return err == nil && os.SameFile(name, pinned)
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(name, pinned), nil
 }
 
 func (s *store) publish(ctx context.Context, name string, fill func(*os.File) error) error {

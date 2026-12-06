@@ -177,6 +177,36 @@ func TestCollectDirectoryReplacement(t *testing.T) {
 	}
 }
 
+func TestCollectReportsOutputLookupFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can search a directory without search permission")
+	}
+	dir := outputPath(t)
+	parent := filepath.Dir(dir)
+	t.Cleanup(func() {
+		if err := os.Chmod(parent, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	result := Collect(t.Context(), dir, "synthetic", sourceFunc(func(_ context.Context, a Artifact, _ io.Writer) error {
+		if a == Logcat {
+			return os.Chmod(parent, 0o600)
+		}
+		return errors.New("synthetic capture failure")
+	}))
+	if result.ManifestPath != "" || result.ManifestError == nil || result.ManifestError.Code != "io_failed" ||
+		!strings.Contains(result.ManifestError.Message, "permission denied") ||
+		strings.Contains(result.ManifestError.Message, dir) {
+		t.Fatalf("manifest path = %q, error = %+v", result.ManifestPath, result.ManifestError)
+	}
+	if err := os.Chmod(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "manifest.json")); err != nil {
+		t.Fatalf("manifest missing from pinned directory: %v", err)
+	}
+}
+
 func assertPrivateMode(t *testing.T, path string, want os.FileMode) {
 	t.Helper()
 	info, err := os.Stat(path)

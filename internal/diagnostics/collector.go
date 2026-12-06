@@ -83,6 +83,10 @@ var artifacts = [...]artifactSpec{
 // manifest. The caller supplies the source bound to the selected session.
 func Collect(ctx context.Context, dir, serial string, source Source) Result {
 	result := Result{Manifest: Manifest{SchemaVersion: 1, Serial: serial, Status: "failed"}}
+	if interrupted := interruption(ctx); interrupted != nil {
+		result.Error = interrupted
+		return result
+	}
 	s, err := reserve(dir)
 	if err != nil {
 		result.Error = directoryProblem(err)
@@ -123,12 +127,13 @@ func Collect(ctx context.Context, dir, serial string, source Source) Result {
 	err = s.publish(manifestCtx, "manifest.json", func(file *os.File) error {
 		return json.NewEncoder(file).Encode(result.Manifest)
 	})
-	switch {
-	case err != nil:
+	if err != nil {
 		result.ManifestError = publicationProblem("could not publish diagnostics manifest", err)
-	case !s.stillAt(dir):
+	} else if matches, err := s.stillAt(dir); err != nil {
+		result.ManifestError = publicationProblem("could not verify diagnostics output directory", err)
+	} else if !matches {
 		result.ManifestError = &Problem{Code: "io_failed", Message: "diagnostics output directory moved"}
-	default:
+	} else {
 		result.ManifestPath = strings.TrimRight(dir, "/") + "/manifest.json"
 	}
 	if result.ManifestError != nil {

@@ -213,80 +213,90 @@ func TestCollectStepTimeoutWithTransportUncertainty(t *testing.T) {
 	})
 }
 
-func TestCollectCancellation(t *testing.T) {
-	for _, during := range []bool{false, true} {
-		for _, collision := range []bool{false, true} {
-			if !during && collision {
-				continue
-			}
-			t.Run(fmt.Sprintf("during=%v/collision=%v", during, collision), func(t *testing.T) {
-				dir := outputPath(t)
-				ctx, cancel := context.WithCancel(context.Background())
+func TestCollectInterruptedBeforeReservation(t *testing.T) {
+	for _, code := range []string{"cancelled", "timeout"} {
+		t.Run(code, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if code == "timeout" {
+				ctx, cancel = context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 				defer cancel()
-				if !during {
+			}
+			dir := outputPath(t)
+			result := Collect(ctx, dir, "synthetic", sourceFunc(func(context.Context, Artifact, io.Writer) error {
+				t.Fatal("capture started after interruption")
+				return nil
+			}))
+			if result.Error == nil || result.Error.Code != code || result.Status != "failed" || result.ManifestPath != "" {
+				t.Fatalf("result = %+v", result)
+			}
+			if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("output directory should remain absent: %v", err)
+			}
+		})
+	}
+}
+
+func TestCollectCancellation(t *testing.T) {
+	for _, collision := range []bool{false, true} {
+		t.Run(fmt.Sprintf("collision=%v", collision), func(t *testing.T) {
+			dir := outputPath(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			started := make(chan struct{})
+			go func() {
+				select {
+				case <-started:
 					cancel()
+				case <-ctx.Done():
 				}
-				started := make(chan struct{})
-				if during {
-					go func() {
-						select {
-						case <-started:
-							cancel()
-						case <-ctx.Done():
-						}
-					}()
+			}()
+			calls := 0
+			result := Collect(ctx, dir, "synthetic", sourceFunc(func(step context.Context, a Artifact, dst io.Writer) error {
+				calls++
+				if a == Logcat {
+					return nil
 				}
-				calls := 0
-				result := Collect(ctx, dir, "synthetic", sourceFunc(func(step context.Context, a Artifact, dst io.Writer) error {
-					calls++
-					if a == Logcat {
-						return nil
-					}
-					if a != Hierarchy {
-						t.Fatal("unexpected capture after cancellation")
-					}
-					if collision {
-						if err := os.Mkdir(filepath.Join(dir, "manifest.json"), 0o700); err != nil {
-							t.Fatal(err)
-						}
-					}
-					_, err := io.WriteString(dst, "<hierarchy>")
-					if err != nil {
-						t.Fatal(err)
-					}
-					close(started)
-					<-step.Done()
-					return step.Err()
-				}))
-				if result.Error == nil || result.Error.Code != "cancelled" || result.Artifacts[2].Status != "skipped" ||
-					result.Artifacts[2].Error.Code != "cancelled" {
-					t.Fatalf("result = %+v", result)
+				if a != Hierarchy {
+					t.Fatal("unexpected capture after cancellation")
 				}
 				if collision {
-					if result.ManifestPath != "" || result.ManifestError == nil || result.ManifestError.Code != "io_failed" {
-						t.Fatalf("expected separate manifest error: %+v", result)
-					}
-				} else {
-					data, err := os.ReadFile(result.ManifestPath)
-					if err != nil || !bytes.Contains(data, []byte(`"code":"cancelled"`)) {
-						t.Fatalf("cancelled manifest = %s, %v", data, err)
-					}
-				}
-				if during {
-					if calls != 2 || result.Status != "partial" || result.Artifacts[1].Status != "failed" {
-						t.Fatalf("interrupted result = %+v, calls = %v", result, calls)
-					}
-					if _, err := os.Stat(filepath.Join(dir, "logcat.txt")); err != nil {
+					if err := os.Mkdir(filepath.Join(dir, "manifest.json"), 0o700); err != nil {
 						t.Fatal(err)
 					}
-					if _, err := os.Stat(filepath.Join(dir, "hierarchy.xml.partial")); !errors.Is(err, os.ErrNotExist) {
-						t.Fatalf("partial file: %v", err)
-					}
-				} else if calls != 0 || result.Status != "failed" || result.Artifacts[0].Status != "skipped" {
-					t.Fatalf("pre-cancelled result = %+v, calls = %v", result, calls)
 				}
-			})
-		}
+				_, err := io.WriteString(dst, "<hierarchy>")
+				if err != nil {
+					t.Fatal(err)
+				}
+				close(started)
+				<-step.Done()
+				return step.Err()
+			}))
+			if result.Error == nil || result.Error.Code != "cancelled" || result.Artifacts[2].Status != "skipped" ||
+				result.Artifacts[2].Error.Code != "cancelled" {
+				t.Fatalf("result = %+v", result)
+			}
+			if collision {
+				if result.ManifestPath != "" || result.ManifestError == nil || result.ManifestError.Code != "io_failed" {
+					t.Fatalf("expected separate manifest error: %+v", result)
+				}
+			} else {
+				data, err := os.ReadFile(result.ManifestPath)
+				if err != nil || !bytes.Contains(data, []byte(`"code":"cancelled"`)) {
+					t.Fatalf("cancelled manifest = %s, %v", data, err)
+				}
+			}
+			if calls != 2 || result.Status != "partial" || result.Artifacts[1].Status != "failed" {
+				t.Fatalf("interrupted result = %+v, calls = %v", result, calls)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "logcat.txt")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "hierarchy.xml.partial")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("partial file: %v", err)
+			}
+		})
 	}
 }
 

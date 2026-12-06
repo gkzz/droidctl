@@ -25,7 +25,7 @@ Discard the interrupted artifact's temporary file when possible, preserve all pu
 
 ## Output directory and files
 
-Both collection and [dismissal](anr.md) require a new leaf directory under an existing parent. Reserve the directory for this invocation alone before collecting artifacts or attempting recovery. Reject any existing leaf, including an empty directory or dangling symlink (exit 2). Resolve parent paths using the operating system, including symlink components. After opening the new directory, anchor writes there so later path replacement cannot redirect them.
+Both collection and [dismissal](anr.md) require a new leaf directory under an existing parent. Reserve the directory for this invocation alone before collecting artifacts or attempting recovery. Reject any existing leaf, including an empty directory or dangling symlink (exit 2). Resolve parent paths using the operating system, including symlink components. The caller needs read, write, and search access to the immediate parent. After opening the new directory, anchor writes there so later path replacement cannot redirect them.
 
 Request mode `0700` for the new directory and `0600` for each staged file. The operating system applies its permission rules, including applicable access control lists (ACLs). The caller must select a location with suitable access controls for private evidence. Use a parent whose entries can be changed only by trusted users or workloads.
 
@@ -35,7 +35,7 @@ Create each temporary file inside the reserved directory and fail if its name al
 
 Attempt each artifact independently while the command remains active. Each gets a stable `name` (`logcat`, `hierarchy`, or `screenshot`) and `status` of `success`, `failed`, or `skipped`. Include a relative `path` only for a published file and an `error` object with a code and message for failed or skipped items. Use `timeout`, `cancelled`, `size_limit`, `invalid_artifact`, `adb_failed`, or `io_failed` as applicable. An item skipped due to command interruption records the interruption reason.
 
-Publish `manifest.json` using the same file rules and report the result through the [CLI](cli.md). The manifest includes integer `schema_version` (1), `serial`, `status`, and `artifacts`. Use `success` if every artifact is published, `partial` if some are published, and `failed` if none are published. Attempt to publish the manifest even when the command is interrupted.
+Publish `manifest.json` using the same file rules and report the result through the [CLI](cli.md). The manifest includes integer `schema_version` (1), `serial`, `status`, and `artifacts`. Use `success` if every artifact is published, `partial` if some are published, and `failed` if none are published. If cancellation or deadline expiry occurs before reservation starts, return without creating the directory. Once the directory is reserved and open, attempt to publish the manifest even if the command is interrupted.
 
 The collector reports artifact outcomes separately from the command-level error. The command-level error can be nil when the status is `partial` or `failed`. CLI integration must return exit 3 for either status unless a more specific exit rule applies.
 
@@ -55,6 +55,6 @@ The store links each closed file to its final name before removing its temporary
 
 The collector accepts a complete XML document with a `hierarchy` root. It checks PNG dimensions before decoding with the Go standard library and rejects data after the PNG image. PNGs can have up to 16,384 pixels per side and 16,777,216 pixels total.
 
-The collector always gives manifest publication a fresh two-second context. This budget is independent of the command deadline and can extend past it. The command still reports timeout or cancellation if its context ends before collection returns. A blocking filesystem call can outlast its context. The manifest records published filenames relative to the capture directory. If the output path no longer refers to the reserved directory, the result omits the manifest path and reports an I/O error.
+The collector always gives manifest publication a fresh two-second context. This budget is independent of the command deadline and can extend past it. The command still reports timeout or cancellation if its context ends before collection returns. A blocking filesystem call can outlast its context. The manifest records published filenames relative to the capture directory. Omit the manifest path if the output path no longer refers to the reserved directory or the collector cannot verify it. Report the host error if the verification fails.
 
 The host collector has no public command or ADB source. Device selection, continuity checks, capture, logcat entry limits, and device-side hierarchy cleanup still require integration.
