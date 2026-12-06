@@ -30,7 +30,7 @@ The Japanese job in the same run passed, which gives one comparison without esta
 
 The screenshot shows the title “Pixel Launcher isn't responding” and the actions “Close app” and “Wait”.
 The upstream issue reports `android:id/alertTitle`, `android:id/aerr_close`, and `android:id/aerr_wait` from Maestro hierarchy JSON.
-The [artifact](https://github.com/gkzz/maestro-playground/actions/runs/46159601678/artifacts/15269550505) upload appears in the job log, but its API lookup returned HTTP 404.
+The [artifact](https://github.com/gkzz/maestro-playground/actions/runs/46159601678/artifacts/15269550505) upload appears in the job log with a one-day retention setting. Its API lookup returned HTTP 404.
 The raw hierarchy, dialog package, class, enabled and clickable state, bounds, and control uniqueness remain unverified.
 Maestro JSON also leaves open what `uiautomator dump` exposes on that image.
 
@@ -56,15 +56,40 @@ A macOS device-validation host was unavailable. droidctl CI runs host checks on 
 | Fresh verification | Unverified. No post-action hierarchy or screenshot. |
 | Fixtures | Pending sanitized device captures. Historical evidence remains linked upstream. |
 
+## Dedicated host plan
+
+The first candidate is a manually triggered research workflow on a GitHub-hosted Linux x86-64 runner.
+The original job used a hosted runner. GitHub documents Android hardware acceleration on hosted Linux.
+Verify the selected runner and SDK in the research job. [GitHub-hosted runners reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#supported-runners-and-hardware-resources)
+Use an exclusive Linux host with a desktop session for GUI verification if hosted headless evidence cannot support a manual action.
+
+Before allocating trials, verify KVM access, emulator acceleration, and availability of the exact SDK image and emulator build.
+Check which pinned upstream setup steps can be reused on a disposable runner.
+Confirm that the server endpoint, emulator ports, and AVD belong to that job alone.
+Plan how an operator can inspect fresh headless evidence and explicitly approve one action within the job.
+Set boot, trial, and job limits and estimate runner time before enabling the workflow.
+Keep raw evidence private and review sanitized copies before any artifact upload.
+Track this environment work in [#21](https://github.com/gkzz/droidctl/issues/21).
+
 ## Reproduction procedure for a dedicated host
 
-This procedure is pending device validation.
+These steps and command examples await device validation.
 
-1. Use an exclusive Linux x86-64 host or VM with working emulator acceleration to match the original image. A macOS host with a different image or architecture is a comparison. Record host and guest CPU, RAM, display, accelerator, emulator and Platform-Tools builds, image package and revision, fingerprint, effective UI locale, Launcher package and version, and ADB endpoint.
-2. Create a dedicated Pixel 9 AVD with the historical image and boot options above. Set English (United States). Keep the SDK, AVD state, and ADB endpoint private to the run. Use the upstream setup only in a disposable host where its default socket and ports belong to the experiment. Confirm the dedicated AVD name and explicitly selected serial before device interaction.
-3. From a checkout at the incident commit, follow the workflow's SDK and Flutter setup, build and install the demo app, and run the `unicode` flow with Maestro 2.12.1. Use the workflow's English locale and screenshot-baseline settings. Run the flow once per fresh boot, with up to three trials and the upstream 45-minute budget per trial. Preserve the initial test result.
-4. Count a match when the initial `Input/Keyboard` step fails with the visible Pixel Launcher ANR over the demo app. Record no matching dialog, other failures, and incomplete observations separately. Record the point at which the dialog first appeared if known. Keep induced ANRs and alternate images separate from natural reproductions.
-5. On a match, keep the AVD running. Capture the evidence below before interacting with the dialog. End the run by closing only the dedicated emulator and its owned ADB server. Remove only temporary files created for the experiment.
+| Mode | Purpose |
+| --- | --- |
+| Headless dedicated AVD with `-no-window` | Reproduce the original CI failure |
+| Dedicated AVD with a GUI | Verify manual dismissal with the emulator window. Record removal of `-no-window` and any other configuration differences. |
+| Headless dedicated AVD with operator-issued ADB input | Candidate for manual dismissal when an operator can inspect fresh evidence and explicitly target the isolated AVD |
+
+1. Start in a disposable Linux x86-64 host or VM with emulator acceleration. Check out the incident commit. Follow the pinned workflow's mise and JDK setup, Android CLI installer, `make setup-android-sdk`, and Flutter installer. Confirm Maestro 2.12.1.
+2. Use the historical image revision and Emulator build if verified copies are available. Check the installed image package and revision against the CI log before booting. Record a different or unconfirmed revision as a comparison, along with any CPU architecture or Emulator build differences.
+3. Create and boot the dedicated Pixel 9 AVD with the historical boot options for the headless trial. Set English (United States). Confirm the AVD name, private ADB endpoint, and explicit serial before sending device commands. Use upstream defaults only when the endpoint and ports belong to this run.
+4. From the incident checkout, use `make build-demo-app` and `make install-android-apps`. Set the dedicated endpoint and serial in `local/android.env`. Ensure the endpoint exposes only the dedicated AVD because the historical Maestro task omits a device selector.
+   Set `ANDROID_VERSION=17`, `E2E_LOCALE=en`, `E2E_FLOW=unicode`, and `E2E_REQUIRE_SCREENSHOT_BASELINE=true`. Run one first attempt per fresh boot using `mise run maestro:test-android` directly. The historical wrapper retried once on a `deviceInfo` disconnect. If testing that branch separately, save both attempt directories and both exit codes.
+5. Limit the investigation to three fresh-boot trials. The historical 45-minute timeout covered the entire CI job. Set a separate research job budget that reserves time for evidence and cleanup, with bounded boot and flow execution.
+6. Record per trial the tool builds, image revision and fingerprint, host and guest CPU and RAM, display, locale, Launcher package and version, AVD name, endpoint, logs, exit code, and outcome. Count a match when the first `Input/Keyboard` action fails with the visible Pixel Launcher ANR over the demo app. Record other dialogs, absent dialogs, and incomplete observations separately. Label induced cases separately.
+7. Skip the historical shutdown step until evidence capture and any manual verification finish. Preserve the first failure's logs and Maestro output in a private directory before rerunning anything. Keep the evidence through review. The original CI artifact retained files for one day. For authorized sanitized uploads, record a retention period that covers review under the repository's retention policy.
+8. On completion or timeout, close only the emulator and ADB server owned by the run. Remove the run's temporary resources and keep the saved evidence under its retention rules.
 
 ## Evidence and manual verification
 
@@ -88,24 +113,48 @@ Check whether the actionable node is the ID-bearing node or an ancestor.
 Corroborate the affected package with the Launcher identity and contemporaneous ANR evidence when available.
 The dialog's owning package may differ from the affected app. Shared framework IDs and localized labels require app-specific corroboration.
 
-Save pre-action evidence and recheck the foreground dialog and its unique, enabled, clickable Close app control.
-If the hierarchy and visible dialog agree on the target and the pre-action evidence is saved, click Close app once using the dedicated emulator UI.
-Collect a fresh hierarchy and screenshot immediately afterward.
+### Manual dismissal and outcome
+
+Reserve the AVD for one operator and pause other automation. Before input, recheck the target, foreground, and dialog in a fresh hierarchy and screenshot.
+Require one enabled, clickable Close app control with valid bounds on the expected display.
+Save the exact revalidated XML and stop if the target changed or evidence could not be saved.
+
+- **GUI:** Click Close app once in the dedicated emulator window after confirming it matches the saved observation.
+- **Headless:** Proceed only when an operator can confirm the same dialog and control from fresh evidence on the dedicated endpoint and serial. The operator may issue one `adb shell input tap` using its revalidated bounds. Skip input if observation or targeting is uncertain.
+- Save a fresh hierarchy and screenshot immediately afterward. Record observation times and the expected foreground context. If input delivery is uncertain, record an unverified outcome and stop.
 
 | Post-action observation | Research outcome |
 | --- | --- |
-| Target absent, expected foreground context visible | Dialog disappearance confirmed |
-| Same target dialog and context still visible | Dialog remains |
-| Different dialog visible | Record separate dialog and report the target outcome as unverified if its context cannot be established |
-| Missing, invalid, stale, or ambiguous evidence | Unverified |
+| Target absent and expected foreground context confirmed in saved fresh evidence | Dialog disappearance confirmed |
+| Same target dialog and context confirmed in saved fresh evidence | Dialog remains |
+| Another ANR, dialog, or unexpected foreground window | Record what appeared. Target outcome unverified. |
+| Possible backgrounding or locked screen | Unverified |
+| Missing, malformed, stale, or ambiguous hierarchy | Unverified |
+| Required post-action evidence could not be saved, or input delivery is uncertain | Unverified |
 
-Record Launcher usability and the demo app's state separately from disappearance.
-If a later manual flow run is needed, label it separately and preserve the original failure.
+Record dialog disappearance, Launcher usability, and the outcome of any later E2E run independently. Preserve the initial E2E failure.
+
+The manual procedure records what an operator could establish. The [product dismissal contract](../specs/anr.md#dismissal) requires same-transport revalidation and publication of the exact pre-action XML.
+It allows one tap and caps host processing at one second from receipt of the last XML byte to tap dispatch, including cleanup and evidence publication.
+It requires up to three fresh observations at least 250 ms apart within 10 seconds and the command deadline.
+A product outcome requires saved fresh evidence. Record capture and action timing during research to assess whether those product limits are practical.
+
+### Evidence provenance and fixtures
+
+| Source | Role |
+| --- | --- |
+| Historical screenshot | Direct visual observation of the dialog over the demo app |
+| Historical CI log | Direct record of the run, installation, and failed flow step |
+| Upstream Maestro hierarchy metadata | Reported IDs: `android:id/alertTitle`, `android:id/aerr_close`, and `android:id/aerr_wait` |
+| Observed ADB hierarchy XML | Pending capture. The reported IDs have yet to be verified with `uiautomator dump`. |
+| Synthetic fixture | Generated parser input, including deliberately malformed XML |
+| Static source analysis | Pinned workflow and scripts explain setup and retry behavior |
+| Unverified hypothesis | A candidate interpretation of source or UI structure awaiting device evidence |
 
 Save sanitized copies under `testdata/anr/pixel-launcher/` once captured.
-Include positive, post-dismissal, and normal snapshots with provenance and any redactions documented.
-Keep malformed XML and missing-evidence test inputs labeled as synthetic when created for parser tests.
-Keep raw logs and screenshots local and review any proposed fixture for account data, secrets, and device identifiers.
+Include positive, post-dismissal, and normal snapshots with provenance and redactions.
+Review logs, screenshots, and XML for account data, secrets, and device identifiers before sharing.
+Recovery profile verification requires evidence from a documented emulator run.
 
 ## Design handoff
 
