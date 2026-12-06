@@ -2,6 +2,8 @@
 
 droidctl ships as one Go binary. It uses the installed Android Debug Bridge (`adb`) to talk to devices and emulators.
 
+Follow the [design principles](design-principles.md) when designing or reviewing changes.
+
 ```mermaid
 flowchart LR
     CLI["CLI"] --> Features["Device checks, diagnostics, and recovery"]
