@@ -11,7 +11,7 @@ Status: Proposed for v0.1.0
 | `screenshot.png` | Complete PNG screenshot from this invocation | 32 MiB |
 | `manifest.json` | Collection result and per-artifact outcomes | One JSON object |
 
-Allow up to 15 seconds per artifact, within the [command deadline](cli.md). Stream large payloads and stop at the byte limit. A step that hits a limit or produces invalid or incomplete data fails. Log collection does not clear buffers or follow the live stream.
+Allow up to 15 seconds per artifact, within the [command deadline](cli.md). Stream large payloads and stop at the byte limit. Accept complete artifacts at the byte limit. A step fails if the source exceeds the limit or produces invalid or incomplete data. Log collection does not clear buffers or follow the live stream.
 
 ## Device identity
 
@@ -33,10 +33,24 @@ Create each temporary file inside the reserved directory and fail if its name al
 
 Attempt each artifact independently while the command remains active. Each gets a stable `name` (`logcat`, `hierarchy`, or `screenshot`) and `status` of `success`, `failed`, or `skipped`. Include a relative `path` only for a published file and an `error` object with a code and message for failed or skipped items. Use `timeout`, `cancelled`, `size_limit`, `invalid_artifact`, `adb_failed`, or `io_failed` as applicable. An item skipped due to command interruption records the interruption reason.
 
-Publish `manifest.json` using the same file rules and report the result through the [CLI](cli.md). The manifest includes `schema_version`, `serial`, `status`, and `artifacts`. Use `success` if every artifact is published, `partial` if some are published, and `failed` if none are published. Publish the manifest on a bounded best-effort basis when interrupted.
+Publish `manifest.json` using the same file rules and report the result through the [CLI](cli.md). The manifest includes integer `schema_version` (1), `serial`, `status`, and `artifacts`. Use `success` if every artifact is published, `partial` if some are published, and `failed` if none are published. Publish the manifest on a bounded best-effort basis when interrupted.
 
 If the manifest write fails, keep the artifacts, omit the manifest path from the CLI result, and report an I/O error with the per-artifact outcomes. Use `partial` if any artifact was published and `failed` otherwise.
 
 Artifacts can contain credentials or personal data. Keep them local, and exclude their contents from application logs and command result summaries. The caller controls any later sharing.
 
 Test binary preservation, partial collection, bounds, invalid and unwritable destinations, concurrent collisions, symlinks, writer failures, and cancellation. Test missing transport IDs, disconnects during capture, and a replacement device with the same serial. Verify that all device commands use the original transport ID and that the manifest lists artifacts published before the failure.
+
+## Host-side implementation
+
+The internal collector accepts a source bound to a selected session and streams each artifact into a private temporary file. The source must stop on context cancellation or a write error and release any open capture resources. A source can report transport loss or uncertain identity. The collector stops further captures in either case.
+
+The store opens each directory component without following symlinks. The immediate parent must belong to the effective user or root. If group or other users can write to that parent, the sticky bit must protect the new entry during reservation. The store uses the open leaf descriptor for all file operations.
+
+The store links each closed file to its final name before removing its temporary name. The filesystem must support hard links. This makes complete files visible atomically. It provides no crash durability guarantee.
+
+The collector accepts a complete XML document with a `hierarchy` root. It checks PNG chunk framing and decodes the image after checking its dimensions. PNGs can have up to 16,384 pixels per side and 16,777,216 pixels total.
+
+After interruption, the collector gives manifest publication a fresh two-second context. A blocking filesystem call can outlast its context. The manifest records published filenames relative to the capture directory. If the output path no longer refers to the reserved directory, the result omits the manifest path and reports an I/O error.
+
+The host collector has no public command or ADB source. Device selection, continuity checks, capture, logcat entry limits, and device-side hierarchy cleanup still require integration.
