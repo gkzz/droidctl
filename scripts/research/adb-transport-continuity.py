@@ -118,6 +118,22 @@ def online_id(path, address):
     raise RuntimeError("Synthetic transport did not come online")
 
 
+def report_transport_metadata(path, transport_id):
+    try:
+        devpath = query(path, f"host-transport-id:{transport_id}:get-devpath")
+    except RequestRejected as exc:
+        print(f"Transport devpath query rejected: {exc!r}")
+    else:
+        print(f"Transport devpath: {devpath!r}")
+    with smart_socket(path) as conn:
+        try:
+            request(conn, "host:transport-local")
+        except RequestRejected:
+            print("Local transport selector rejected the sole transport")
+        else:
+            print("Local transport selector accepted the sole transport")
+
+
 def probe(path, tcp, address):
     print(f"ADB server protocol: {query(path, 'host:version').decode('ascii')}")
     if query(path, "host:devices-l").strip():
@@ -130,6 +146,7 @@ def probe(path, tcp, address):
             if not read_frame(connect).startswith(b"connected"):
                 raise RuntimeError("ADB did not connect to the synthetic peer")
             before = online_id(path, address)
+            report_transport_metadata(path, before)
             with smart_socket(path) as tracker, smart_socket(path) as pinned:
                 request(tracker, "host:track-devices-l")
                 if not re.search(rb"\sdevice\s", read_frame(tracker)):
@@ -226,6 +243,7 @@ def probe_emulator_registration(path, tcp):
     with closing(accept_peer(tcp)) as first:
         greet_peer(first)
         before = online_id(path, serial)
+        report_transport_metadata(path, before)
         with smart_socket(path) as pinned:
             request(pinned, f"host:transport-id:{before}")
             first.shutdown(socket.SHUT_RDWR)
