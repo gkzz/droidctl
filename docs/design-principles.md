@@ -30,7 +30,7 @@ Scale the explanation to the change. Record behavioral requirements in the relev
 
 ## Use proportionate safeguards
 
-droidctl targets developer-controlled local environments and continuous integration (CI) runners. The caller or administrator configures the host, workspace, and execution account. General isolation between mutually untrusted users or workloads falls outside that scope. The [diagnostics specification](specs/diagnostics.md#output-directory-and-files) still requires owner-only access to diagnostic evidence where supported.
+droidctl targets developer-controlled local environments and continuous integration (CI) runners. The caller or administrator configures the host, workspace, and execution account. General isolation between mutually untrusted users or workloads falls outside that scope. The [diagnostics specification](specs/diagnostics.md#output-directory-and-files) describes private creation modes and the caller’s responsibility for the output location.
 
 Base safeguards on supported environments, use cases, and documented threats.
 

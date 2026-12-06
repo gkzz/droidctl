@@ -6,106 +6,68 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
-
-	"golang.org/x/sys/unix"
 )
 
-const directoryFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
-
 type store struct {
-	dir *os.File
-}
-
-func openParent(path string) (*os.File, string, error) {
-	// Walk the input components without cleaning away a symlink before "..".
-	if strings.ContainsRune(path, 0) {
-		return nil, "", unix.EINVAL
-	}
-	parent, leaf := splitDestination(path)
-	if leaf == "" || leaf == "." || leaf == ".." {
-		return nil, "", unix.EINVAL
-	}
-	base := "."
-	if strings.HasPrefix(path, "/") {
-		base = "/"
-	}
-	fd, err := unix.Open(base, directoryFlags, 0)
-	if err != nil {
-		return nil, "", err
-	}
-	for component := range strings.SplitSeq(parent, "/") {
-		if component == "" || component == "." {
-			continue
-		}
-		next, err := unix.Openat(fd, component, directoryFlags, 0)
-		_ = unix.Close(fd)
-		if err != nil {
-			return nil, "", err
-		}
-		fd = next
-	}
-	return os.NewFile(uintptr(fd), parent), leaf, nil
-}
-
-func splitDestination(path string) (string, string) {
-	path = strings.TrimRight(path, "/")
-	index := strings.LastIndexByte(path, '/')
-	return path[:index+1], path[index+1:]
+	dir *os.Root
 }
 
 func reserve(path string) (*store, error) {
-	parent, leaf, err := openParent(path)
+	parentPath, leaf := filepath.Split(strings.TrimRight(path, "/"))
+	if leaf == "" || leaf == "." || leaf == ".." {
+		return nil, &os.PathError{Op: "select output directory", Path: path, Err: os.ErrInvalid}
+	}
+	if parentPath == "" {
+		parentPath = "."
+	}
+	parent, err := os.OpenRoot(parentPath)
 	if err != nil {
-		return nil, err
+		return nil, reservationError("open output parent", path, err)
 	}
 	defer func() { _ = parent.Close() }()
-	fd := int(parent.Fd())
 
-	// mkdirat does not return a descriptor. Require a parent whose ownership
-	// and permissions protect the new name until openat pins it.
-	var stat unix.Stat_t
-	if err := unix.Fstat(fd, &stat); err != nil {
-		return nil, err
+	if err := parent.Mkdir(leaf, 0o700); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return nil, os.ErrExist
+		}
+		return nil, reservationError("create output directory", path, err)
 	}
-	if (stat.Uid != uint32(os.Geteuid()) && stat.Uid != 0) ||
-		(stat.Mode&0o022 != 0 && stat.Mode&unix.S_ISVTX == 0) {
-		return nil, unix.EACCES
-	}
-	if err := unix.Mkdirat(fd, leaf, 0o700); err != nil {
-		return nil, err
-	}
-	child, err := unix.Openat(fd, leaf, directoryFlags, 0)
+	dir, err := parent.OpenRoot(leaf)
 	if err != nil {
-		return nil, err
+		return nil, reservationError("open reserved output directory", path, err)
 	}
-	return &store{dir: os.NewFile(uintptr(child), path)}, nil
+	return &store{dir: dir}, nil
+}
+
+func reservationError(op, path string, err error) error {
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		err = pathErr.Err
+	}
+	return &os.PathError{Op: op, Path: path, Err: err}
 }
 
 func (s *store) stillAt(path string) bool {
-	parent, leaf, err := openParent(path)
+	name, err := os.Lstat(strings.TrimRight(path, "/"))
 	if err != nil {
 		return false
 	}
-	defer func() { _ = parent.Close() }()
-	var name, pinned unix.Stat_t
-	return unix.Fstatat(int(parent.Fd()), leaf, &name, unix.AT_SYMLINK_NOFOLLOW) == nil &&
-		unix.Fstat(int(s.dir.Fd()), &pinned) == nil &&
-		name.Dev == pinned.Dev && name.Ino == pinned.Ino
+	pinned, err := s.dir.Stat(".")
+	return err == nil && os.SameFile(name, pinned)
 }
 
 func (s *store) publish(ctx context.Context, name string, fill func(*os.File) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	fd := int(s.dir.Fd())
 	temp := name + ".partial"
-	tempFD, err := unix.Openat(fd, temp, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	file, err := s.dir.OpenFile(temp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = unix.Unlinkat(fd, temp, 0) }()
-	file := os.NewFile(uintptr(tempFD), temp)
+	defer func() { _ = s.dir.Remove(temp) }()
 	if err := fill(file); err != nil {
 		_ = file.Close()
 		return err
@@ -116,12 +78,16 @@ func (s *store) publish(ctx context.Context, name string, fill func(*os.File) er
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return unix.Linkat(fd, temp, fd, name, 0)
+	return s.dir.Link(temp, name)
 }
 
 func directoryProblem(err error) *Problem {
-	if errors.Is(err, unix.EEXIST) {
+	if errors.Is(err, os.ErrExist) {
 		return &Problem{Code: "directory_exists", Message: "diagnostics output directory already exists"}
 	}
-	return &Problem{Code: "io_failed", Message: "could not reserve a private diagnostics directory"}
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		return &Problem{Code: "io_failed", Message: "could not " + pathErr.Op + ": " + pathErr.Err.Error()}
+	}
+	return &Problem{Code: "io_failed", Message: "could not reserve diagnostics output directory"}
 }

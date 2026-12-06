@@ -28,11 +28,7 @@ func (f sourceFunc) Capture(ctx context.Context, artifact Artifact, dst io.Write
 
 func outputPath(t *testing.T) string {
 	t.Helper()
-	parent, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return filepath.Join(parent, "capture")
+	return filepath.Join(t.TempDir(), "capture")
 }
 
 func TestCollectPreservesPublishedEvidenceOnTransportLoss(t *testing.T) {
@@ -191,6 +187,29 @@ func TestCollectStepAndCommandDeadline(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestCollectStepTimeoutWithTransportUncertainty(t *testing.T) {
+	dir := outputPath(t)
+	synctest.Test(t, func(t *testing.T) {
+		var calls []Artifact
+		result := Collect(t.Context(), dir, "synthetic", sourceFunc(func(step context.Context, a Artifact, _ io.Writer) error {
+			calls = append(calls, a)
+			if a == Hierarchy {
+				<-step.Done()
+				return ErrTransportUncertain
+			}
+			return nil
+		}))
+		if len(calls) != 2 || result.Status != "partial" || result.Error == nil || result.Error.Code != "adb_failed" {
+			t.Fatalf("result = %+v, calls = %v", result, calls)
+		}
+		failed, skipped := result.Artifacts[1], result.Artifacts[2]
+		if failed.Status != "failed" || failed.Error == nil || failed.Error.Code != "timeout" ||
+			skipped.Status != "skipped" || skipped.Error == nil || skipped.Error.Code != "adb_failed" {
+			t.Fatalf("failed = %+v, skipped = %+v", failed, skipped)
+		}
+	})
 }
 
 func TestCollectCancellation(t *testing.T) {

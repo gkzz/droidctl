@@ -8,7 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -126,7 +126,7 @@ func Collect(ctx context.Context, dir, serial string, source Source) Result {
 	case !s.stillAt(dir):
 		result.ManifestError = &Problem{Code: "io_failed", Message: "diagnostics output directory moved"}
 	default:
-		result.ManifestPath = filepath.Join(dir, "manifest.json")
+		result.ManifestPath = strings.TrimRight(dir, "/") + "/manifest.json"
 	}
 	if result.ManifestError != nil {
 		if published > 0 {

@@ -19,13 +19,15 @@ Require the [original ADB transport](device.md) before reserving the output dire
 
 Before each artifact, confirm that the original transport is still usable on the original server. If a device operation fails, recheck the transport to determine whether collection can continue.
 
-If the original transport is lost or its identity cannot be confirmed, stop collection. Mark any interrupted artifact `failed` and all unattempted artifacts `skipped`, with `adb_failed` for transport loss. Apply the CLI's timeout and cancellation precedence when relevant.
+If the original transport is lost or its identity cannot be confirmed, stop collection. Mark any interrupted artifact `failed` and all unattempted artifacts `skipped`, with `adb_failed` for transport loss. Apply the CLI's timeout and cancellation precedence when relevant. If only the artifact deadline expires and the source also reports transport loss or uncertainty, mark that artifact `timeout`. Stop the command and skip later artifacts with `adb_failed`.
 
 Discard the interrupted artifact's temporary file when possible, preserve all published artifacts, and publish the manifest with `partial` if any artifact was published or `failed` otherwise.
 
 ## Output directory and files
 
-Both collection and [dismissal](anr.md) require a new leaf directory under an existing parent. Reserve the directory for this invocation alone before collecting artifacts or attempting recovery. Reject any existing leaf, including an empty directory or dangling symlink (exit 2). Reject symlinked path components and keep writes anchored to the reserved directory so concurrent path replacement cannot redirect them. Use owner-only access where supported.
+Both collection and [dismissal](anr.md) require a new leaf directory under an existing parent. Reserve the directory for this invocation alone before collecting artifacts or attempting recovery. Reject any existing leaf, including an empty directory or dangling symlink (exit 2). Resolve parent paths using the operating system, including symlink components. After opening the new directory, anchor writes there so later path replacement cannot redirect them.
+
+Request mode `0700` for the new directory and `0600` for each staged file. The operating system applies its permission rules, including applicable access control lists (ACLs). The caller must select a location with suitable access controls for private evidence. Use a parent whose entries can be changed only by trusted users or workloads.
 
 Create each temporary file inside the reserved directory and fail if its name already exists. Publish complete, validated files atomically under their documented names without replacing an existing entry. Remove incomplete temporary files when possible. Leftover temporary files use a `.partial` suffix and are never included as usable evidence. Preserve all published files on later errors or interruption.
 
@@ -45,11 +47,11 @@ Test binary preservation, partial collection, bounds, invalid and unwritable des
 
 The internal collector accepts a source bound to a selected session and streams each artifact into a private temporary file. The source must stop on context cancellation or a write error and release any open capture resources. A source can report transport loss or uncertain identity. The collector stops further captures in either case.
 
-The store opens each directory component without following symlinks. The immediate parent must belong to the effective user or root. If group or other users can write to that parent, the sticky bit must protect the new entry during reservation. The store uses the open leaf descriptor for all file operations.
+The store opens the existing parent with Go's `os.Root`. It creates the new leaf and opens it relative to that parent. Creation and opening are separate operations. The caller's trusted parent must protect the new entry during that interval.
 
 The store links each closed file to its final name before removing its temporary name. The filesystem must support hard links. This makes complete files visible atomically. It provides no crash durability guarantee.
 
-The collector accepts a complete XML document with a `hierarchy` root. It checks PNG chunk framing and decodes the image after checking its dimensions. PNGs can have up to 16,384 pixels per side and 16,777,216 pixels total.
+The collector accepts a complete XML document with a `hierarchy` root. It checks PNG dimensions before decoding with the Go standard library and rejects data after the PNG image. PNGs can have up to 16,384 pixels per side and 16,777,216 pixels total.
 
 After interruption, the collector gives manifest publication a fresh two-second context. A blocking filesystem call can outlast its context. The manifest records published filenames relative to the capture directory. If the output path no longer refers to the reserved directory, the result omits the manifest path and reports an I/O error.
 

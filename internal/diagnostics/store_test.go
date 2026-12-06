@@ -9,10 +9,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
-
-	"golang.org/x/sys/unix"
 )
 
 func TestReserveRejectsExistingEntries(t *testing.T) {
@@ -37,55 +36,78 @@ func TestReserveRejectsExistingEntries(t *testing.T) {
 	}
 }
 
-func TestReserveRejectsUnsafeParents(t *testing.T) {
-	dir := outputPath(t)
-	parent := filepath.Dir(dir)
-	actual := filepath.Join(parent, "actual")
+func TestCollectAcceptsSharedAndSymlinkedParents(t *testing.T) {
+	parent := t.TempDir()
+	actual := filepath.Join(parent, "shared")
 	if err := os.Mkdir(actual, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(parent, "link")
+	if err := os.Chmod(actual, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(actual, link); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{link + "/capture", link + "/../capture"} {
-		t.Run(path, func(t *testing.T) {
-			if s, err := reserve(path); err == nil {
-				_ = s.dir.Close()
-				t.Fatal("accepted a symlinked parent")
+
+	for name, path := range map[string]string{
+		"shared":               actual + "/capture",
+		"symlink":              link + "/alias",
+		"symlink then dot-dot": link + "/../capture",
+		"native temp":          outputPath(t),
+	} {
+		t.Run(name, func(t *testing.T) {
+			result := Collect(t.Context(), path, "synthetic", sourceFunc(func(context.Context, Artifact, io.Writer) error {
+				return errors.New("synthetic capture failure")
+			}))
+			if result.Error != nil || result.ManifestPath == "" {
+				t.Fatalf("result = %+v", result)
+			}
+			want, err := os.Stat(path + "/manifest.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.Stat(result.ManifestPath)
+			if err != nil || !os.SameFile(want, got) {
+				t.Fatalf("manifest path does not name published evidence: %q, %v", result.ManifestPath, err)
 			}
 		})
 	}
-	t.Run("unprotected", func(t *testing.T) {
-		if err := os.Chmod(actual, 0o777); err != nil {
-			t.Fatal(err)
-		}
-		if s, err := reserve(filepath.Join(actual, "unsafe")); !errors.Is(err, unix.EACCES) {
-			if s != nil {
-				_ = s.dir.Close()
-			}
-			t.Fatalf("unprotected parent: %v", err)
+}
+
+func TestCollectReportsMissingOutputParent(t *testing.T) {
+	dir := filepath.Join(outputPath(t), "nested")
+	result := Collect(t.Context(), dir, "synthetic", sourceFunc(func(context.Context, Artifact, io.Writer) error {
+		t.Fatal("capture started without an output parent")
+		return nil
+	}))
+	if result.Error == nil || result.Error.Code != "io_failed" ||
+		!strings.Contains(result.Error.Message, "open output parent") ||
+		strings.Contains(result.Error.Message, dir) {
+		t.Fatalf("error = %+v", result.Error)
+	}
+}
+
+func TestReserveUnwritableParent(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write to a read-only destination")
+	}
+	dir := outputPath(t)
+	parent := filepath.Dir(dir)
+	if err := os.Chmod(parent, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(parent, 0o700); err != nil {
+			t.Error(err)
 		}
 	})
-	t.Run("unwritable", func(t *testing.T) {
-		if os.Geteuid() == 0 {
-			t.Skip("root can write to a read-only destination")
+	if s, err := reserve(dir); !errors.Is(err, os.ErrPermission) {
+		if s != nil {
+			_ = s.dir.Close()
 		}
-		if err := os.Chmod(actual, 0o500); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			if err := os.Chmod(actual, 0o700); err != nil {
-				t.Error(err)
-			}
-		})
-		if s, err := reserve(filepath.Join(actual, "unwritable")); !errors.Is(err, unix.EACCES) {
-			if s != nil {
-				_ = s.dir.Close()
-			}
-			t.Fatalf("unwritable destination: %v", err)
-		}
-	})
+		t.Fatalf("unwritable destination: %v", err)
+	}
 }
 
 func TestReserveConcurrent(t *testing.T) {
@@ -161,8 +183,8 @@ func assertPrivateMode(t *testing.T, path string, want os.FileMode) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != want {
-		t.Fatalf("%s mode = %o, want %o", path, info.Mode().Perm(), want)
+	if info.Mode().Perm()&^want != 0 {
+		t.Fatalf("%s mode = %o, want bits within %o", path, info.Mode().Perm(), want)
 	}
 }
 

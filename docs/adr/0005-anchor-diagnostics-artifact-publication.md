@@ -6,18 +6,18 @@ Diagnostics can contain private data. The output path can change while capture i
 
 ## Decision
 
-Use descriptor-relative directory and file operations on Linux and macOS. Walk components with `openat` and `O_NOFOLLOW`. Require the parent ownership and permissions described in the [diagnostics specification](../specs/diagnostics.md#host-side-implementation) to protect the handoff from `mkdirat` to `openat`.
+Open the existing parent with Go's `os.Root` on Linux and macOS. Use the host's normal parent path resolution so shared workspaces and symlinked paths such as macOS temporary paths can work. Create a new leaf and open it relative to the same parent. Reject an existing leaf.
 
-Request mode `0700` for the capture directory and `0600` for staged files because evidence can contain credentials or personal data. Leave permission handling to the host at creation time. The store leaves umask, existing permissions, and access control lists as configured.
+Request creation modes `0700` and `0600` for the directory and staged files. Leave umask and access control lists to the host. The caller selects a location with suitable access controls and must trust users who can change entries in the parent.
 
-Stage each file in the reserved directory and publish it with `linkat`. Remove the temporary name after publication. Use `golang.org/x/sys/unix` for the shared syscall wrappers.
+Keep file operations relative to the open leaf. Publish each closed and validated file with `Root.Link` and then remove the temporary name.
 
 ## Alternatives
 
-Path checks followed by path-based opens leave a window for a directory swap. Go's `os.Root` anchors operations and permits in-tree symlinks by design. Ordinary rename can replace an existing destination.
+Path-based file opens can redirect later writes if the output directory is replaced. A manual Unix syscall walk can reject symlinks and restrict parent ownership or mode, but it can also reject legitimate temporary paths and shared CI directories. Ordinary rename can replace an existing destination.
 
 ## Consequences
 
-Directory replacement after reservation cannot redirect writes. Publication requires a filesystem with hard-link support and Unix directory permissions. The design assumes trusted root and same-user processes, and relies on the parent permissions to prevent other users from replacing the new entry. This can reject shared workspaces whose immediate parent belongs to another account or permits group writes without the sticky bit. Paths with symlink components also require a different destination.
+Directory replacement after opening the leaf cannot redirect writes. Creation and opening are separate operations, so this design relies on the caller's trusted parent during that interval. Publication requires a filesystem with hard-link support.
 
 A crash can leave a temporary entry. Atomic visibility provides no guarantee that data survives a crash or power loss.
