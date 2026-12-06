@@ -91,3 +91,16 @@ func directoryProblem(err error) *Problem {
 	}
 	return &Problem{Code: "io_failed", Message: "could not reserve diagnostics output directory"}
 }
+
+// Include the host operation and reason without exposing filesystem paths.
+func publicationProblem(message string, err error) *Problem {
+	var pathErr *os.PathError
+	var linkErr *os.LinkError
+	switch {
+	case errors.As(err, &pathErr):
+		message += ": " + pathErr.Op + ": " + pathErr.Err.Error()
+	case errors.As(err, &linkErr):
+		message += ": " + linkErr.Op + ": " + linkErr.Err.Error()
+	}
+	return &Problem{Code: "io_failed", Message: message}
+}

@@ -57,6 +57,8 @@ type Manifest struct {
 }
 
 // Result carries command-level errors separately from artifact outcomes.
+// Collection succeeds only when Status is "success" and Error is nil.
+// Ordinary partial or failed collection may leave Error nil.
 type Result struct {
 	Manifest
 	ManifestPath  string
@@ -115,6 +117,7 @@ func Collect(ctx context.Context, dir, serial string, source Source) Result {
 		result.Status = "partial"
 	}
 
+	// Give the final report its own budget even if the command ends while publishing.
 	manifestCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), manifestLimit)
 	defer cancel()
 	err = s.publish(manifestCtx, "manifest.json", func(file *os.File) error {
@@ -122,7 +125,7 @@ func Collect(ctx context.Context, dir, serial string, source Source) Result {
 	})
 	switch {
 	case err != nil:
-		result.ManifestError = &Problem{Code: "io_failed", Message: "could not publish diagnostics manifest"}
+		result.ManifestError = publicationProblem("could not publish diagnostics manifest", err)
 	case !s.stillAt(dir):
 		result.ManifestError = &Problem{Code: "io_failed", Message: "diagnostics output directory moved"}
 	default:
@@ -213,7 +216,7 @@ func collectArtifact(ctx context.Context, s *store, spec artifactSpec, source So
 	case problem != nil:
 		out.Error = problem
 	default:
-		out.Error = &Problem{Code: "io_failed", Message: "could not save artifact"}
+		out.Error = publicationProblem("could not save artifact", err)
 	}
 	return out, stopped
 }

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -342,6 +343,11 @@ func TestManifestFailureAfterAllArtifacts(t *testing.T) {
 	}))
 	if result.Status != "partial" || result.ManifestPath != "" || result.Error == nil || result.Error.Code != "io_failed" {
 		t.Fatalf("result = %+v", result)
+	}
+	if result.ManifestError == nil || !strings.Contains(result.ManifestError.Message, ": link") ||
+		!strings.Contains(result.ManifestError.Message, "file exists") ||
+		strings.Contains(result.ManifestError.Message, dir) {
+		t.Fatalf("manifest error = %+v", result.ManifestError)
 	}
 	for _, artifact := range result.Artifacts {
 		if artifact.Status != "success" {
