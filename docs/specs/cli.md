@@ -65,7 +65,7 @@ For `diagnostics collect`, `anr detect`, and `anr dismiss`, reject either server
 These commands will use the [managed local server](adb.md#managed-server) and ignore inherited `ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_ADDRESS`, and `ANDROID_ADB_SERVER_PORT` when choosing a server.
 Remove those three variables and `ANDROID_SERIAL` from the environment of all ADB subprocesses.
 
-A command deadline covers discovery, subprocesses, file I/O, and verification, with shorter limits where specified.
+A command deadline covers discovery, subprocesses, file I/O, and verification, with shorter limits where specified. [Diagnostics manifest publication](diagnostics.md#host-side-implementation) has its own two-second budget and can extend past the command deadline. An expired command deadline still takes precedence in the exit status.
 On interruption, stop new work and make a bounded best effort to close resources and report results.
 Version and help require no ADB access. Commands never prompt or read stdin for decisions.
 
