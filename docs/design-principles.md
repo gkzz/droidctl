@@ -6,6 +6,8 @@ Respect the defaults and configuration of the execution environment. Any deviati
 
 Start with the effective configuration of the host and device, including settings applied by users and administrators. This includes file permissions, umask, access control lists (ACLs), environment variables, temporary directories, executable discovery, and Android Debug Bridge (ADB) configuration. It also includes locale and how the operating system manages processes and resources.
 
+Conservative creation modes and standard temporary-file APIs can protect resources that droidctl creates while relying on the host's permission mechanisms. Changing process-wide settings, rewriting inherited permissions, or adding platform-specific permission checks calls for a documented reason.
+
 ## Honor explicit user configuration
 
 Honor explicit settings within the supported command contract. When a setting conflicts with a documented constraint, explain the constraint and why the requested setting cannot be used. Avoid silently ignoring, replacing, or rewriting explicit settings.
@@ -28,9 +30,11 @@ Scale the explanation to the change. Record behavioral requirements in the relev
 
 ## Use proportionate safeguards
 
-Base safeguards on supported environments, use cases, and documented threats. droidctl manages Android devices, collects diagnostics, and performs explicit recovery. Isolation between untrusted users falls outside that scope.
+droidctl targets developer-controlled local environments and continuous integration (CI) runners. The caller or administrator configures the host, workspace, and execution account. Isolation between mutually untrusted users or workloads falls outside that scope.
 
-Operating system specifications, upstream source, reproducible checks, and a documented threat model can justify a safeguard. Explain how the failure could occur in a supported scenario and what it would affect.
+Base safeguards on supported environments, use cases, and documented threats.
+
+Operating system specifications, upstream source, reproducible checks, and a documented threat model can justify a safeguard. A credible failure scenario in a supported environment can justify a safeguard before an incident occurs. Explain what the failure would affect, and weigh compatibility and maintenance costs against the risk.
 
 ## Preserve correctness and safety
 
@@ -71,5 +75,5 @@ These examples show how to assess a decision. Review each existing deviation on 
 | File permissions | Use normal file creation behavior, including umask and applicable ACLs. | A documented confidentiality requirement for particular evidence. Explain which data needs protection and why normal creation is insufficient before requiring controls such as platform-specific ACL checks. |
 | Temporary directories | Use the platform's temporary directory, including `TMPDIR` where applicable. | A documented Unix socket path limit. Justify the scope of any fixed path such as `/tmp`. |
 | ADB server and transport | Use the installed ADB and respect its environment and supported settings. | Prevent operations on an unintended device. Evaluate managed server isolation and override restrictions against the transport guarantee and available ADB mechanisms. |
-| Timeouts | Start with the underlying operation's timing behavior. | Enforce a documented command deadline or prevent an unbounded wait in continuous integration (CI). Explain how command, operation, and cleanup deadlines interact. |
+| Timeouts | Start with the underlying operation's timing behavior. | Enforce a documented command deadline or prevent an unbounded wait in CI. Explain how command, operation, and cleanup deadlines interact. |
 | Artifact publication | Use standard filesystem APIs. | Publish complete evidence atomically and preserve existing entries. Assess additional path and permission controls against their own requirements. |
