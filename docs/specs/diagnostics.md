@@ -35,7 +35,7 @@ Attempt each artifact independently while the command remains active. Each gets 
 
 Publish `manifest.json` using the same file rules and report the result through the [CLI](cli.md). The manifest includes integer `schema_version` (1), `serial`, `status`, and `artifacts`. Use `success` if every artifact is published, `partial` if some are published, and `failed` if none are published. Publish the manifest on a bounded best-effort basis when interrupted.
 
-If the manifest write fails, keep the artifacts, omit the manifest path from the CLI result, and report an I/O error with the per-artifact outcomes. Use `partial` if any artifact was published and `failed` otherwise.
+If the manifest write fails, keep the artifacts, omit the manifest path from the CLI result, and report an I/O error with the per-artifact outcomes. Preserve any command interruption or transport failure as the primary error. Use `partial` if any artifact was published and `failed` otherwise.
 
 Artifacts can contain credentials or personal data. Keep them local, and exclude their contents from application logs and command result summaries. The caller controls any later sharing.
 

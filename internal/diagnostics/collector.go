@@ -132,7 +132,9 @@ func Collect(ctx context.Context, dir, serial string, source Source) Result {
 		if published > 0 {
 			result.Status = "partial"
 		}
-		result.Error = result.ManifestError
+		if result.Error == nil {
+			result.Error = result.ManifestError
+		}
 	}
 	if interrupted := interruption(ctx); interrupted != nil {
 		result.Error = interrupted

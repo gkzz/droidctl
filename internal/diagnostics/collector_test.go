@@ -290,6 +290,20 @@ func TestCollectStopsOnIdentityUncertainty(t *testing.T) {
 	}
 }
 
+func TestManifestFailurePreservesTransportFailure(t *testing.T) {
+	dir := outputPath(t)
+	result := Collect(context.Background(), dir, "synthetic", sourceFunc(func(_ context.Context, _ Artifact, _ io.Writer) error {
+		if err := os.Mkdir(filepath.Join(dir, "manifest.json"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return ErrTransportLost
+	}))
+	if result.Error == nil || result.Error.Code != "adb_failed" ||
+		result.ManifestError == nil || result.ManifestError.Code != "io_failed" || result.ManifestPath != "" {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
 func TestManifestFailureAfterAllArtifacts(t *testing.T) {
 	dir := outputPath(t)
 	result := Collect(context.Background(), dir, "synthetic", sourceFunc(func(_ context.Context, a Artifact, dst io.Writer) error {
