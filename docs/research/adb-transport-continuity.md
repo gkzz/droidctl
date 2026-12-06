@@ -20,6 +20,7 @@ Each probe started its own foreground ADB server with an inherited Unix listener
 | Selected smart socket | A service request on the socket selected before disconnect returned EOF after reconnect. | One request ordering was exercised. |
 | Fresh smart socket | Selecting ID `1` again forwarded a service request to the second TCP connection. | The synthetic peer acknowledged the request without executing it. |
 | Device tracker | A separate tracker reported non-online and online snapshots. The fresh request succeeded before the client read those updates. | This demonstrates a race with delayed notification processing. |
+| Host transport metadata | Both ordinary TCP and explicit emulator registration returned `unknown` for `get-devpath`. The `host:transport-local` selector accepted each as the sole transport. | The probe used synthetic peers. These responses cannot distinguish the two registration paths. |
 | Isolated server lifetimes | Two private servers answered `host:version`. One child still answered after its test parent received SIGKILL. The other server answered after the test stopped the orphan. | The test supervisor reaped both children. USB ownership and physical device discovery were outside this probe. |
 
 ### Reproduce the TCP probe
@@ -176,6 +177,7 @@ Before enabling device operations, establish how the managed server can identify
 | --- | --- |
 | Select the original ID on each request | The fresh socket reached the reconnected peer with the same ID. Reject this as a continuity check. |
 | Use a device-list tracker to invalidate a session | Use updates as a stop signal. A service request can reach the reconnected peer before the client handles the update. |
+| Identify local emulator transports from host metadata | The tested `get-devpath` and `host:transport-local` requests returned the same results for ordinary TCP and emulator registration. Do not use them to qualify an emulator transport. |
 | Keep a transport-selected smart socket | The old socket returned EOF in the probe. A later selection can still race with discovery, and each new service needs a verified binding. |
 | Require a transport connection identity or restrict support | Keep services disabled until a candidate binds discovery and service execution or a verified transport class prevents ambiguous reconnects. |
 
