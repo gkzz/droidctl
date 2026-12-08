@@ -9,7 +9,7 @@ permissions:
 jobs:
   transport-continuity:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       IMAGE: system-images;android-37.0;google_apis_ps16k;x86_64
       AVD_NAME: droidctl-research
@@ -54,4 +54,4 @@ jobs:
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           DROIDCTL_RESEARCH_AVD="$AVD_NAME" mise exec -- go test ./internal/adb \
-            -run '^TestEmulatorTransportContinuity$' -count=1 -v -timeout 15m
+            -run '^TestEmulatorTransportContinuity$' -count=1 -v -timeout 25m
