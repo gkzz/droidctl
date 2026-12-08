@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/gkzz/droidctl/internal/researchemulator"
 )
 
 const (
@@ -39,7 +41,7 @@ func TestEmulatorTransportContinuity(t *testing.T) {
 	t.Setenv("ANDROID_ADB_SERVER_PORT", "15037")
 	t.Setenv("ADB_MDNS_AUTO_CONNECT", "")
 
-	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 15037})
+	listener, err := researchemulator.ListenADB(15037)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,8 +104,7 @@ func TestEmulatorTransportContinuity(t *testing.T) {
 
 func startResearchServer(t *testing.T, socket *os.File) func() {
 	t.Helper()
-	cmd := exec.Command("adb", "-L", "acceptfd:3", "server", "nodaemon")
-	cmd.ExtraFiles = []*os.File{socket}
+	cmd := researchemulator.ADBCommand("adb", socket)
 	stop := startResearchProcess(t, cmd)
 	t.Logf("ADB server PID %d, protocol %q", cmd.Process.Pid, researchQuery(t, "host:version"))
 	return stop
@@ -111,11 +112,10 @@ func startResearchServer(t *testing.T, socket *os.File) func() {
 
 func startResearchEmulator(t *testing.T, avd string) func() {
 	t.Helper()
-	args := []string{"-avd", avd, "-port", "5554", "-no-window", "-no-audio",
-		"-no-snapshot", "-no-boot-anim", "-gpu", "swiftshader_indirect",
-		"-accel", "on", "-cores", "4", "-memory", "2048"}
-	t.Logf("emulator arguments = %q", args)
-	return startResearchProcess(t, exec.Command("emulator", args...))
+	cmd := researchemulator.EmulatorCommand("emulator", avd,
+		"-gpu", "swiftshader_indirect", "-cores", "4", "-memory", "2048")
+	t.Logf("emulator arguments = %q", cmd.Args[1:])
+	return startResearchProcess(t, cmd)
 }
 
 func startResearchProcess(t *testing.T, cmd *exec.Cmd) func() {

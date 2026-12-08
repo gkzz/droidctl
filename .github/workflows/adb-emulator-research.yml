@@ -20,36 +20,13 @@ jobs:
       - uses: ./.github/actions/setup-mise
       - name: Install Go
         run: mise install --locked go
-      - name: Enable and record KVM access
-        run: |
-          uname -srmo
-          lscpu
-          test -c /dev/kvm
-          sudo chown "$(id -u)" /dev/kvm
-          test -r /dev/kvm && test -w /dev/kvm
-          ls -l /dev/kvm
-      - name: Install Emulator runtime dependency
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libpulse0
-      - name: Install SDK packages and create a dedicated AVD
-        run: |
-          export ANDROID_USER_HOME="$RUNNER_TEMP/android-research"
-          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
-          mkdir -p "$ANDROID_AVD_HOME"
-          {
-            printf 'ANDROID_USER_HOME=%s\n' "$ANDROID_USER_HOME"
-            printf 'ANDROID_AVD_HOME=%s\n' "$ANDROID_AVD_HOME"
-          } >> "$GITHUB_ENV"
-          cmdline_bin="$ANDROID_HOME/cmdline-tools/latest/bin"
-          "$cmdline_bin/sdkmanager" --install platform-tools emulator "$IMAGE"
-          "$ANDROID_HOME/platform-tools/adb" version
-          "$ANDROID_HOME/emulator/emulator" -version
-          "$ANDROID_HOME/emulator/emulator" -accel-check
-          image_dir="$ANDROID_HOME/${IMAGE//;/\/}"
-          cat "$image_dir/source.properties"
-          "$cmdline_bin/avdmanager" create avd --name "$AVD_NAME" --package "$IMAGE" <<< no
-          sed -n '/^hw\./p' "$ANDROID_AVD_HOME/$AVD_NAME.avd/config.ini"
+      - uses: ./.github/actions/setup-emulator-host
+      - uses: ./.github/actions/setup-android-emulator
+        with:
+          image: ${{ env.IMAGE }}
+          avd-name: ${{ env.AVD_NAME }}
+          android-user-home: ${{ runner.temp }}/android-research
+          install-sdk: "true"
       - name: Observe transport continuity
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"

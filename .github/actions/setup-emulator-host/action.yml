@@ -1,0 +1,19 @@
+name: Set up the Linux emulator host
+description: Enable KVM and install the emulator runtime dependency on the dedicated runner
+runs:
+  using: composite
+  steps:
+    - name: Enable and record KVM access
+      shell: bash
+      run: |
+        uname -srmo
+        lscpu
+        test -c /dev/kvm
+        sudo chown "$(id -u)" /dev/kvm
+        test -r /dev/kvm && test -w /dev/kvm
+        ls -l /dev/kvm
+    - name: Install Emulator runtime dependency
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends libpulse0
