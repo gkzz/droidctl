@@ -154,18 +154,21 @@ func (s *managedStderr) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+func (s *managedStderr) tail() string {
+	start := (s.next + managedStderrLimit - s.size) % managedStderrLimit
+	end := min(start+s.size, managedStderrLimit)
+	return string(s.buffer[start:end]) + string(s.buffer[:s.size-(end-start)])
+}
+
 func (s *managedStderr) withDiagnostic(err error) error {
 	if s.size == 0 {
 		return err
 	}
-	start := (s.next + managedStderrLimit - s.size) % managedStderrLimit
-	end := min(start+s.size, managedStderrLimit)
-	output := string(s.buffer[start:end]) + string(s.buffer[:s.size-(end-start)])
 	suffix := ""
 	if s.truncated {
 		suffix = " (truncated)"
 	}
-	return errors.Join(err, fmt.Errorf("ADB stderr%s: %q", suffix, output))
+	return errors.Join(err, fmt.Errorf("ADB stderr%s: %q", suffix, s.tail()))
 }
 
 func (s *ManagedServer) Close() error { return s.close() }

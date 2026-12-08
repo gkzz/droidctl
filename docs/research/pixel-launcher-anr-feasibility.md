@@ -63,6 +63,11 @@ The original job used a hosted runner. GitHub documents Android hardware acceler
 Verify the selected runner and SDK in the research job. [GitHub-hosted runners reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#supported-runners-and-hardware-resources)
 The original job enabled KVM before starting the emulator.
 
+The [ADB emulator research workflow](adb-transport-continuity.md#dedicated-linux-emulator-workflow) uses the original image package with the default AVD hardware profile.
+It records the installed image revision, tool builds, and AVD settings.
+Use its boot results to confirm the runner and SDK setup for a later ANR trial.
+The Maestro flow, effective UI locale, and ANR reproduction await that dedicated trial.
+
 | Host | Role |
 | --- | --- |
 | GitHub-hosted Ubuntu x86-64 | First candidate for matching the original headless CI setup |
