@@ -72,6 +72,59 @@ func TestManagedServerChecksOnlySelectedTransport(t *testing.T) {
 	}
 }
 
+func TestManagedTransportIDCanBeSelectedAfterReconnect(t *testing.T) {
+	path := adbTestSocketPath(t)
+	listener := listenADBTestSocket(t, path)
+	identity, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	online, err := os.ReadFile("testdata/transport-reconnect/online.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	offline, err := os.ReadFile("testdata/transport-reconnect/offline.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &ManagedServer{socket: path, identity: identity, ctx: t.Context()}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	requests := make(chan string, 4)
+	for _, step := range []struct {
+		state State
+		rows  []byte
+	}{
+		{"device", online},
+		{"offline", offline},
+		{"device", online},
+	} {
+		go serveADBTestRequest(listener, fmt.Sprintf("OKAY%04x%s", len(step.rows), step.rows), requests)
+		devices, err := server.ListDevices(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := <-requests; got != "host:devices-l" {
+			t.Fatalf("discovery request = %q", got)
+		}
+		if len(devices) != 1 || devices[0].State != step.state ||
+			devices[0].TransportID == nil || *devices[0].TransportID != 1 {
+			t.Fatalf("discovery = %v, want one %s transport with ID 1", devices, step.state)
+		}
+	}
+
+	// Selection checks the current transport. A successful reply leaves
+	// continuity across the offline snapshot to the caller.
+	go serveADBTestRequest(listener, "OKAY", requests)
+	originalID := uint64(1)
+	if err := server.CheckTransport(ctx, &originalID); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-requests; got != "host:transport-id:1" {
+		t.Fatalf("transport request = %q", got)
+	}
+}
+
 func adbTestSocketPath(t *testing.T) string {
 	t.Helper()
 	// macOS limits Unix socket paths to 103 bytes.
