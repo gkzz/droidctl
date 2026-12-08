@@ -42,13 +42,14 @@ jobs:
             printf 'ANDROID_USER_HOME=%s\n' "$ANDROID_USER_HOME"
             printf 'ANDROID_AVD_HOME=%s\n' "$ANDROID_AVD_HOME"
           } >> "$GITHUB_ENV"
-          sdkmanager --install platform-tools emulator "$IMAGE"
+          cmdline_bin="$ANDROID_HOME/cmdline-tools/latest/bin"
+          "$cmdline_bin/sdkmanager" --install platform-tools emulator "$IMAGE"
           "$ANDROID_HOME/platform-tools/adb" version
           "$ANDROID_HOME/emulator/emulator" -version
           "$ANDROID_HOME/emulator/emulator" -accel-check
           image_dir="$ANDROID_HOME/${IMAGE//;/\/}"
           cat "$image_dir/source.properties"
-          avdmanager create avd --name "$AVD_NAME" --package "$IMAGE" --device pixel_9 <<< no
+          "$cmdline_bin/avdmanager" create avd --name "$AVD_NAME" --package "$IMAGE" --device pixel_9 <<< no
           sed -n '/^hw\./p' "$ANDROID_AVD_HOME/$AVD_NAME.avd/config.ini"
       - name: Observe transport continuity
         run: |
