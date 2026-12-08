@@ -175,8 +175,7 @@ Before enabling device operations, establish how the managed server can identify
 
 ### Dedicated Linux emulator workflow
 
-For the initial validation, [ADB emulator research](../../.github/workflows/adb-emulator-research.yml) runs on pull requests that change the workflow or Go research test.
-After recording the first run, remove the temporary `pull_request` trigger and use `workflow_dispatch` from the default branch.
+Run [ADB emulator research](../../.github/workflows/adb-emulator-research.yml) with `workflow_dispatch` once the workflow is on the default branch.
 The workflow creates a headless AVD on a disposable GitHub-hosted Ubuntu 24.04 x86-64 runner.
 It uses the default hardware profile because the runner's `avdmanager` rejected `pixel_9` and the transport trial only requires a bootable AVD.
 It checks KVM access and installs the SDK packages available at dispatch.
@@ -189,16 +188,37 @@ The image package matches the [Pixel Launcher incident](pixel-launcher-anr-feasi
 | First boot | State transitions, boot completion, original transport ID, `get-devpath`, and the local selector result |
 | AVD restart on the same server | Observed absence, rediscovery at the same serial, IDs before and after, and a read-only marker request on the previously selected socket and on fresh selections of both IDs |
 | ADB server restart with the AVD still running | Old and new server process IDs, rediscovery, and the same socket and transport ID comparisons |
+| Idle control after each restart comparison | A socket selected on the current transport must return its marker after an idle period matching the measured restart and rediscovery interval |
 
 The ADB server listens on loopback port 15037. The emulator uses ports 5554 and 5555.
 The [Go research test](../../internal/adb/emulator_research_test.go) reuses the managed client's smart socket framing and device list parser.
 It runs with `DROIDCTL_RESEARCH_AVD` set to the dedicated AVD name.
-It allows five minutes per boot and 90 seconds for the replacement server to find the running AVD. A timeout leaves rediscovery unverified.
-A successful marker records service execution under the selected ID at that moment. An ADB rejection, closed connection, or timeout is logged with the request stage.
+It allows five minutes per boot and 90 seconds for the replacement server to find the running AVD.
+During readiness polling, it logs and retries device list, transport selection, and boot property errors within the wait window.
+Each read-only marker request uses a unique nonce and runs once.
+A matching response is evidence of service execution on the socket that returned it.
+An ADB rejection, closed connection, or timeout leaves execution on the device unknown because the probe has no independent device-side record.
 The fresh selection of the current ID must return the marker for the comparison to complete.
 The workflow records configuration and probe results in the job log.
+On failure, it reports exit status and fixed diagnostic keywords from the last 16 KiB of each child's combined output. Raw child output stays out of the job log.
+The probe launches each owned process in a separate process group and signals that group during shutdown.
 
-Real Linux AVD observations are pending the first dispatch. Existing TCP evidence shows that fresh selection of the same ID can reach a replacement connection.
+#### Initial Linux AVD results
+
+The [December 8, 2026 CI run](https://github.com/gkzz/droidctl/actions/runs/48053574877/job/147433213380) used commit `3a887b6` on Ubuntu 24.04 x86-64 with KVM.
+It used Platform-Tools `37.0.3-16887417`, Emulator `37.3.10.0` build `16970787`, and image revision 7 of `system-images;android-37.0;google_apis_ps16k;x86_64`.
+The AVD used the default hardware profile with a 320 × 640 display at 160 dpi. The launch command requested four CPU cores and 2048 MiB of RAM.
+Android API 37 reported build `CE2A.260420.051.A3`, fingerprint `google/sdk_gphone16k_x86_64/emu64xa16k:17/CE2A.260420.051.A3/16571990:userdebug/dev-keys`, product locale `en-US`, and an empty persisted locale.
+
+| Observation | Result |
+| --- | --- |
+| First boot | Transport ID 1, `get-devpath` returned `unknown`, and the local transport selector succeeded |
+| AVD restart | The transport disappeared and returned at the same serial with ID 2. The old socket returned EOF. Fresh selection of ID 1 was rejected, and ID 2 returned the marker. |
+| ADB server restart | The server PID changed from 4717 to 5020 and the transport ID changed from 2 to 1. The old socket returned EOF. Fresh selection of ID 2 was rejected, and ID 1 returned the marker. |
+
+The run preceded the per-request nonce and idle controls. Those checks await a run of the revised workflow.
+Runner teardown terminated a remaining emulator process. The revised probe's process group cleanup also awaits emulator verification.
+Existing TCP evidence shows that fresh selection of the same ID can reach a replacement connection.
 The original server and its replacement have separate ID namespaces, even if they report the same values on the same endpoint.
 This trial covers a single AVD with an observed disconnect and a dedicated TCP listener.
 Managed Unix listener coexistence, USB, device selection with two or more targets, and a disconnect during dispatch still need separate trials.

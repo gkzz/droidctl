@@ -2,6 +2,7 @@ package adb
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -54,7 +56,6 @@ func TestEmulatorTransportContinuity(t *testing.T) {
 	}
 	stopEmulator := startResearchEmulator(t, avd)
 	firstID := waitForResearchDevice(t, "first boot", 5*time.Minute, true)
-	firstSocket := selectResearchTransport(t, firstID)
 	for _, name := range []string{
 		"ro.build.version.sdk", "ro.build.id", "ro.build.fingerprint",
 		"ro.product.cpu.abi", "ro.product.locale", "persist.sys.locale",
@@ -66,6 +67,8 @@ func TestEmulatorTransportContinuity(t *testing.T) {
 	t.Logf("local transport selection = %v", sendADBRequest(localSocket, "host:transport-local"))
 	_ = localSocket.Close()
 
+	firstSocket := selectResearchTransport(t, firstID)
+	avdRestartStart := time.Now()
 	stopEmulator()
 	deadline := time.Now().Add(30 * time.Second)
 	for {
@@ -83,13 +86,18 @@ func TestEmulatorTransportContinuity(t *testing.T) {
 
 	startResearchEmulator(t, avd)
 	secondID := waitForResearchDevice(t, "AVD restart", 5*time.Minute, true)
+	avdRestartDuration := time.Since(avdRestartStart)
 	reportResearchContinuity(t, "AVD restart", firstSocket, firstID, secondID)
-	secondSocket := selectResearchTransport(t, secondID)
+	checkResearchIdleControl(t, "AVD restart", secondID, avdRestartDuration)
 
+	secondSocket := selectResearchTransport(t, secondID)
+	serverRestartStart := time.Now()
 	stopServer()
 	startResearchServer(t, socket)
 	replacementID := waitForResearchDevice(t, "ADB server restart", 90*time.Second, false)
+	serverRestartDuration := time.Since(serverRestartStart)
 	reportResearchContinuity(t, "ADB server restart", secondSocket, secondID, replacementID)
+	checkResearchIdleControl(t, "ADB server restart", replacementID, serverRestartDuration)
 }
 
 func startResearchServer(t *testing.T, socket *os.File) func() {
@@ -112,13 +120,21 @@ func startResearchEmulator(t *testing.T, avd string) func() {
 
 func startResearchProcess(t *testing.T, cmd *exec.Cmd) func() {
 	t.Helper()
-	// Child output can contain raw diagnostics. Record process status only.
+	var output managedStderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Stdout, cmd.Stderr = &output, &output
+	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	stopped := false
+	signalGroup := func(signal syscall.Signal) {
+		if err := syscall.Kill(-cmd.Process.Pid, signal); err != nil && !errors.Is(err, syscall.ESRCH) {
+			t.Errorf("signal owned %s process group with %v: %v", cmd.Args[0], signal, err)
+		}
+	}
 	stop := func() {
 		if stopped {
 			return
@@ -127,36 +143,61 @@ func startResearchProcess(t *testing.T, cmd *exec.Cmd) func() {
 		select {
 		case err := <-done:
 			t.Errorf("owned %s process exited before shutdown: %v", cmd.Args[0], err)
+			signalGroup(syscall.SIGKILL)
 			return
 		default:
 		}
-		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			t.Errorf("stop %s: %v", cmd.Args[0], err)
-		}
+		signalGroup(syscall.SIGTERM)
 		select {
 		case <-done:
+			// The leader can exit while other members of its group are still alive.
+			signalGroup(syscall.SIGKILL)
 		case <-time.After(10 * time.Second):
-			t.Logf("forcing shutdown of owned %s process", cmd.Args[0])
-			_ = cmd.Process.Kill()
+			t.Errorf("forcing shutdown of owned %s process group", cmd.Args[0])
+			signalGroup(syscall.SIGKILL)
 			<-done
 		}
 	}
-	t.Cleanup(stop)
+	t.Cleanup(func() {
+		stop()
+		if t.Failed() {
+			// Publish fixed keywords only. Child output can contain private paths or data.
+			tail := strings.ToLower(output.tail())
+			keywords := []string{"kvm", "permission denied", "gpu", "vulkan", "swiftshader",
+				"lock", "address already in use", "segmentation fault", "panic", "fatal"}
+			keywords = slices.DeleteFunc(keywords, func(keyword string) bool {
+				return !strings.Contains(tail, keyword)
+			})
+			t.Logf("%s PID %d: %v, child output tail bytes=%d truncated=%t diagnostic keywords=%q",
+				cmd.Args[0], cmd.Process.Pid, cmd.ProcessState, output.size, output.truncated, keywords)
+		}
+	})
 	return stop
 }
 
 func openResearchSocket(t *testing.T) net.Conn {
 	t.Helper()
-	var dialer net.Dialer
-	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
-	defer cancel()
-	conn, err := dialer.DialContext(ctx, "tcp4", researchEndpoint)
+	conn, err := dialResearchSocket(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = conn.Close() })
-	setResearchDeadline(t, conn)
 	return conn
+}
+
+func dialResearchSocket(ctx context.Context) (net.Conn, error) {
+	var dialer net.Dialer
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	conn, err := dialer.DialContext(ctx, "tcp4", researchEndpoint)
+	if err != nil {
+		return nil, err
+	}
+	deadline, _ := ctx.Deadline()
+	if err := conn.SetDeadline(deadline); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
 }
 
 func setResearchDeadline(t *testing.T, conn net.Conn) {
@@ -168,21 +209,33 @@ func setResearchDeadline(t *testing.T, conn net.Conn) {
 
 func researchQuery(t *testing.T, service string) string {
 	t.Helper()
-	conn := openResearchSocket(t)
-	defer func() { _ = conn.Close() }()
-	if err := sendADBRequest(conn, service); err != nil {
-		t.Fatalf("%s: %v", service, err)
-	}
-	response, err := readADBString(conn)
+	response, err := queryResearchServer(t.Context(), service)
 	if err != nil {
 		t.Fatalf("%s: %v", service, err)
 	}
 	return response
 }
 
+func queryResearchServer(ctx context.Context, service string) (string, error) {
+	conn, err := dialResearchSocket(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = conn.Close() }()
+	if err := sendADBRequest(conn, service); err != nil {
+		return "", err
+	}
+	return readADBString(conn)
+}
+
 func researchDevice(t *testing.T) (Device, bool) {
 	t.Helper()
 	rows := researchQuery(t, "host:devices-l")
+	return parseResearchDevice(t, rows)
+}
+
+func parseResearchDevice(t *testing.T, rows string) (Device, bool) {
+	t.Helper()
 	devices, err := parseDevices("List of devices attached\n" + rows)
 	if err != nil {
 		t.Fatal(err)
@@ -198,10 +251,19 @@ func researchDevice(t *testing.T) (Device, bool) {
 
 func waitForResearchDevice(t *testing.T, phase string, timeout time.Duration, boot bool) uint64 {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	defer cancel()
 	var previous string
-	for time.Now().Before(deadline) {
-		device, present := researchDevice(t)
+	var lastError error
+	for ctx.Err() == nil {
+		rows, err := queryResearchServer(ctx, "host:devices-l")
+		if err != nil {
+			lastError = err
+			t.Logf("%s: device list unavailable: %v", phase, err)
+			time.Sleep(time.Second)
+			continue
+		}
+		device, present := parseResearchDevice(t, rows)
 		state := "no transports"
 		if present {
 			state = fmt.Sprintf("%s %s", device.Serial, device.State)
@@ -218,46 +280,88 @@ func waitForResearchDevice(t *testing.T, phase string, timeout time.Duration, bo
 				t.Fatalf("%s: missing transport ID", phase)
 			}
 			id := *device.TransportID
-			if !boot || researchProperty(t, id, "sys.boot_completed") == "1" {
+			if !boot {
+				return id
+			}
+			value, err := readResearchProperty(ctx, id, "sys.boot_completed")
+			if err != nil {
+				lastError = err
+				t.Logf("%s: boot property unavailable: %v", phase, err)
+			} else if value == "1" {
 				return id
 			}
 		}
 		time.Sleep(time.Second)
 	}
-	t.Fatalf("%s: timed out waiting for the emulator", phase)
+	t.Fatalf("%s: timed out waiting for the emulator (last polling error: %v)", phase, lastError)
 	return 0
 }
 
 func selectResearchTransport(t *testing.T, id uint64) net.Conn {
 	t.Helper()
-	conn := openResearchSocket(t)
-	if err := sendADBRequest(conn, fmt.Sprintf("host:transport-id:%d", id)); err != nil {
-		t.Fatalf("select transport %d: %v", id, err)
+	conn, err := dialResearchTransport(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = conn.Close() })
 	return conn
+}
+
+func dialResearchTransport(ctx context.Context, id uint64) (net.Conn, error) {
+	conn, err := dialResearchSocket(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("open socket for transport %d: %w", id, err)
+	}
+	if err := sendADBRequest(conn, fmt.Sprintf("host:transport-id:%d", id)); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("select transport %d: %w", id, err)
+	}
+	return conn, nil
 }
 
 func researchShell(conn net.Conn, service string) (string, error) {
 	if err := sendADBRequest(conn, service); err != nil {
-		return "", err
+		return "", fmt.Errorf("request or status: %w", err)
 	}
 	const limit = 4096
 	result, err := io.ReadAll(io.LimitReader(conn, limit+1))
 	if len(result) > limit {
 		return "", errors.New("research shell response exceeded 4096 bytes")
 	}
-	return strings.TrimSpace(string(result)), err
+	if err != nil {
+		return "", fmt.Errorf("read response: %w", err)
+	}
+	return strings.TrimSpace(string(result)), nil
 }
 
 func researchProperty(t *testing.T, id uint64, name string) string {
 	t.Helper()
-	conn := selectResearchTransport(t, id)
-	defer func() { _ = conn.Close() }()
-	value, err := researchShell(conn, "shell:getprop "+name)
+	value, err := readResearchProperty(t.Context(), id, name)
 	if err != nil {
 		t.Fatalf("read %s: %v", name, err)
 	}
 	return value
+}
+
+func readResearchProperty(ctx context.Context, id uint64, name string) (string, error) {
+	conn, err := dialResearchTransport(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = conn.Close() }()
+	return researchShell(conn, "shell:getprop "+name)
+}
+
+func checkResearchIdleControl(t *testing.T, phase string, id uint64, hold time.Duration) {
+	t.Helper()
+	control := selectResearchTransport(t, id)
+	defer func() { _ = control.Close() }()
+	t.Logf("%s: holding control socket for %s without a restart", phase, hold)
+	time.Sleep(hold)
+	setResearchDeadline(t, control)
+	if !reportResearchMarker(t, phase+" on idle control socket", control) {
+		t.Fatalf("%s: idle control failed", phase)
+	}
 }
 
 func reportResearchContinuity(t *testing.T, phase string, pinned net.Conn, originalID, currentID uint64) {
@@ -284,12 +388,13 @@ func reportResearchContinuity(t *testing.T, phase string, pinned net.Conn, origi
 
 func reportResearchMarker(t *testing.T, label string, conn net.Conn) bool {
 	t.Helper()
-	result, err := researchShell(conn, "shell:echo droidctl-probe")
+	marker := "droidctl-probe-" + rand.Text()
+	result, err := researchShell(conn, "shell:echo "+marker)
 	if err != nil {
 		t.Logf("%s, service: %v", label, err)
 		return false
 	}
-	matched := result == "droidctl-probe"
+	matched := result == marker
 	t.Logf("%s: expected marker received=%t", label, matched)
 	return matched
 }

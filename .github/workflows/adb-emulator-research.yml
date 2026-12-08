@@ -2,11 +2,6 @@ name: ADB emulator research
 
 on:
   workflow_dispatch:
-  # Remove after the initial pre-merge AVD validation.
-  pull_request:
-    paths:
-      - .github/workflows/adb-emulator-research.yml
-      - internal/adb/emulator_research_test.go
 
 permissions:
   contents: read

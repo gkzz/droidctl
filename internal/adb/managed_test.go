@@ -72,7 +72,7 @@ func TestManagedServerChecksOnlySelectedTransport(t *testing.T) {
 	}
 }
 
-func TestManagedTransportIDCanBeSelectedAfterReconnect(t *testing.T) {
+func TestManagedCheckTransportAcceptsSameIDAfterOfflineSnapshot(t *testing.T) {
 	path := adbTestSocketPath(t)
 	listener := listenADBTestSocket(t, path)
 	identity, err := os.Lstat(path)
