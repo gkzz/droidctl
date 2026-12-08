@@ -177,7 +177,8 @@ Before enabling device operations, establish how the managed server can identify
 
 For the initial validation, [ADB emulator research](../../.github/workflows/adb-emulator-research.yml) runs on pull requests that change the workflow or Go research test.
 After recording the first run, remove the temporary `pull_request` trigger and use `workflow_dispatch` from the default branch.
-The workflow creates a headless Pixel 9 AVD on a disposable GitHub-hosted Ubuntu 24.04 x86-64 runner.
+The workflow creates a headless AVD on a disposable GitHub-hosted Ubuntu 24.04 x86-64 runner.
+It uses the default hardware profile because the runner's `avdmanager` rejected `pixel_9` and the transport trial only requires a bootable AVD.
 It checks KVM access and installs the SDK packages available at dispatch.
 It records the runner, Platform-Tools and Emulator builds, system image revision, AVD settings, Android build and fingerprint, and product and persisted locale properties.
 An empty persisted locale leaves the effective UI locale unverified.

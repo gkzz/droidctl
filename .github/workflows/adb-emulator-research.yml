@@ -53,7 +53,7 @@ jobs:
           "$ANDROID_HOME/emulator/emulator" -accel-check
           image_dir="$ANDROID_HOME/${IMAGE//;/\/}"
           cat "$image_dir/source.properties"
-          "$cmdline_bin/avdmanager" create avd --name "$AVD_NAME" --package "$IMAGE" --device pixel_9 <<< no
+          "$cmdline_bin/avdmanager" create avd --name "$AVD_NAME" --package "$IMAGE" <<< no
           sed -n '/^hw\./p' "$ANDROID_AVD_HOME/$AVD_NAME.avd/config.ini"
       - name: Observe transport continuity
         run: |
