@@ -33,6 +33,10 @@ jobs:
           sudo chown "$(id -u)" /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
           ls -l /dev/kvm
+      - name: Install Emulator runtime dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpulse0
       - name: Install SDK packages and create a dedicated AVD
         run: |
           export ANDROID_USER_HOME="$RUNNER_TEMP/android-research"
