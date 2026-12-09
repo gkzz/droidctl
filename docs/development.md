@@ -68,14 +68,15 @@ The toolchain was verified locally on Linux x64. macOS is configured in CI. Reco
 
 ## Dependency updates
 
-Renovate inherits the [shared base, Actions lock, and Go presets](https://github.com/gkzz/renovate-config). Go module updates request `go mod tidy` and include indirect dependencies. Renovate skips major updates to indirect dependencies and standalone changes to the `go` directive. Review changes to the required Go version that come with dependency updates.
+Renovate inherits the [shared base, Actions lock, Go, and Node.js presets](https://github.com/gkzz/renovate-config). Go module updates request `go mod tidy` and include indirect dependencies. Renovate skips major updates to indirect dependencies and standalone changes to the `go` directive. Review changes to the required Go version that come with dependency updates.
 
 - For textlint dependency updates, refresh `pnpm-lock.yaml` and run `make install-docs-apply` and `make docs-lint`.
+- Renovate separates Node.js patch and minor updates from each other and from the toolchain group. It skips Node.js major updates.
 - When Node.js or pnpm pins change, run `mise lock` and verify that `make install-docs-apply` succeeds with the frozen pnpm lockfile. For a pnpm major update, review any changes to the lockfile format and resolved dependencies before committing it.
 - For Go or golangci-lint updates, confirm that the linter supports the selected Go release series. Run `mise lock`, `make install-apply`, `make versions`, and `make check`. If the Go version in `go.mod` changes, test with that version as well. Check the new Go patch with `make go-audit`.
 - Renovate groups the required mise version, the CI version, and the four release archive digests in a single update. Review the digests against the upstream release and check installation on Linux and macOS.
 - Renovate can update the mise lockfile if its server allows mise execution. If lockfile regeneration was skipped, regenerate with `mise lock` and include the result with the pins.
-- Renovate's GitHub Actions manager regenerates `actions.lock` for tracked workflow updates on supported deployments. Confirm the updated refs and resolved commits in the first dependency PR. Review the extension version in both the workflow and the Renovate constraint when it changes.
+- Renovate's GitHub Actions manager regenerates `actions.lock` for tracked workflow updates on supported deployments. Confirm the updated refs and resolved commits in the first dependency PR. When the extension version changes, check that the workflow pin matches `constraints.ghActionsLock` in the shared Actions lock preset.
 
 For manual workflow updates, install GitHub CLI and authenticate to GitHub. Install the extension with the command in the [lockfile verification job](../.github/workflows/lint.yml). Then run these commands from the repository root:
 
