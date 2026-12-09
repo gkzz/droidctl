@@ -60,11 +60,13 @@ golangci-lint runs errcheck, govet, staticcheck's SA checks, and unused. CI also
 
 [lint.yml](../.github/workflows/lint.yml) contains the lint, Go audit, and Actions lockfile jobs. [test.yml](../.github/workflows/test.yml) contains the platform test job. Both workflows run on pushes to `main`, pull requests, and manual dispatches.
 
-The lint workflow checks style, scans Go dependencies, and verifies the Actions lockfile on Ubuntu. The test workflow runs Go tests with and without the race detector and builds on Ubuntu and macOS.
+The lint workflow checks style, scans Go dependencies, and verifies the Actions lockfile on Ubuntu. The test workflow runs Go tests with and without the race detector and builds on Ubuntu by default.
+
+To run the same checks on macOS alongside Ubuntu, open the **Test** workflow in GitHub Actions, select **Run workflow**, and enable `include_macos`. This temporary setup avoids requesting macOS runners in routine CI while [GitHub Community discussion #211885](https://github.com/orgs/community/discussions/211885) tracks runner allocation failures.
 
 The setup action verifies the downloaded mise archive against a digest stored in the action. Jobs use read-only repository permissions and disable checkout credential persistence. The lockfile check uses the job's built-in GitHub token. The Go jobs require no Android SDK, ADB, device, emulator, or repository secrets.
 
-The toolchain was verified locally on Linux x64. macOS is configured in CI. Record successful GitHub runner results before claiming verification on hosted runners or other architectures. Windows setup is currently outside the supported development environment.
+The toolchain was verified locally on Linux x64. Record successful GitHub runner results before claiming verification on hosted runners or other architectures. Windows setup is currently outside the supported development environment.
 
 ## Dependency updates
 
