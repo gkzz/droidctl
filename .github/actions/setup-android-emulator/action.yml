@@ -1,0 +1,64 @@
+name: Prepare a research Android AVD
+description: Verify the SDK and create an AVD in the experiment's Android home
+
+inputs:
+  image:
+    description: Full Android SDK image package
+    required: true
+  avd-name:
+    description: Name of the dedicated AVD
+    required: true
+  android-user-home:
+    description: Private Android user directory for this experiment
+    required: true
+  command-line-tools:
+    description: Command-line tools version directory in the SDK
+    default: latest
+  profile:
+    description: AVD hardware profile ID. Empty selects the SDK default.
+    default: ""
+  install-sdk:
+    description: Install platform-tools, emulator, and the requested image with sdkmanager
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Create the dedicated AVD
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        AVD_NAME: ${{ inputs.avd-name }}
+        ANDROID_USER_HOME: ${{ inputs.android-user-home }}
+        CLI_TOOLS: ${{ inputs.command-line-tools }}
+        PROFILE: ${{ inputs.profile }}
+        INSTALL_SDK: ${{ inputs.install-sdk }}
+      run: |
+        export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+        export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+        mkdir -p "$ANDROID_AVD_HOME"
+        {
+          printf 'ANDROID_USER_HOME=%s\n' "$ANDROID_USER_HOME"
+          printf 'ANDROID_AVD_HOME=%s\n' "$ANDROID_AVD_HOME"
+          printf 'ANDROID_EMULATOR_HOME=%s\n' "$ANDROID_EMULATOR_HOME"
+        } >> "$GITHUB_ENV"
+        cmdline_bin="$ANDROID_HOME/cmdline-tools/$CLI_TOOLS/bin"
+        if [[ "$INSTALL_SDK" == true ]]; then
+          "$cmdline_bin/sdkmanager" --install platform-tools emulator "$IMAGE"
+        fi
+        "$ANDROID_HOME/platform-tools/adb" version
+        "$ANDROID_HOME/emulator/emulator" -version
+        "$ANDROID_HOME/emulator/emulator" -accel-check
+        image_properties="$ANDROID_HOME/${IMAGE//;/\/}/source.properties"
+        grep -E '^Pkg[.]Revision=[0-9]+([.][0-9]+)*$' "$image_properties"
+        cat "$image_properties"
+        args=(create avd --name "$AVD_NAME" --package "$IMAGE")
+        if [[ -n "$PROFILE" ]]; then
+          args+=(--device "$PROFILE")
+        fi
+        "$cmdline_bin/avdmanager" "${args[@]}" <<< no
+        config="$ANDROID_AVD_HOME/$AVD_NAME.avd/config.ini"
+        if [[ -n "$PROFILE" ]]; then
+          grep -Fx "hw.device.name=$PROFILE" "$config"
+        fi
+        sed -n '/^hw\./p' "$config"
