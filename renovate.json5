@@ -2,8 +2,9 @@
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
   extends: [
     "github>gkzz/renovate-config",
-    "github>gkzz/renovate-config:actions-lock",
+    "github>gkzz/renovate-config:actions-lock.json5",
     "github>gkzz/renovate-config:go-preset.json5",
+    "github>gkzz/renovate-config:node-preset.json5",
   ],
   customManagers: [
     {
@@ -41,14 +42,6 @@
       depNameTemplate: "golang.org/x/vuln",
       datasourceTemplate: "go",
     },
-    {
-      customType: "regex",
-      managerFilePatterns: ["/^renovate\\.json5$/"],
-      matchStrings: ['ghActionsLock: "(?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)"'],
-      depNameTemplate: "github/gh-actions-lock",
-      datasourceTemplate: "github-releases",
-      versioningTemplate: "semver",
-    },
   ],
   packageRules: [
     {
@@ -59,7 +52,4 @@
       separateMajorMinor: false,
     },
   ],
-  constraints: {
-    ghActionsLock: "v0.4.1",
-  },
 }
