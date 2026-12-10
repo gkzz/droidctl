@@ -1,0 +1,87 @@
+name: Pixel Launcher ANR research
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unicode-trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      IMAGE: system-images;android-37.0;google_apis_ps16k;x86_64
+      DROIDCTL_ANR_AVD: droidctl-pixel-launcher-anr
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: gkzz/maestro-playground
+          ref: 2798268c9468b14be320d7a1126c7cee7eaf3bc3
+          path: maestro-incident
+          persist-credentials: false
+      - name: Prepare evidence directory
+        run: |
+          set -euo pipefail
+          mkdir -m 700 -p "$RUNNER_TEMP/pixel-launcher-anr"
+          evidence="$RUNNER_TEMP/pixel-launcher-anr/run-$GITHUB_RUN_ID-attempt-$GITHUB_RUN_ATTEMPT"
+          [[ ! -e "$evidence" && ! -L "$evidence" ]] || {
+            echo "Evidence directory already exists: $evidence" >&2
+            exit 1
+          }
+          printf 'DROIDCTL_ANR_EVIDENCE=%s\n' "$evidence" >> "$GITHUB_ENV"
+          printf 'CI evidence will use temporary runner storage.\n'
+      - uses: ./.github/actions/setup-mise
+      - name: Install Go
+        run: mise install --locked go
+      - uses: ./.github/actions/setup-emulator-host
+      - uses: ./.github/actions/setup-android-emulator
+        with:
+          image: ${{ env.IMAGE }}
+          avd-name: ${{ env.DROIDCTL_ANR_AVD }}
+          android-user-home: ${{ runner.temp }}/android-anr
+          profile: pixel_9
+          allow-default-profile: "true"
+          install-sdk: "true"
+      - name: Prepare the incident app and Maestro
+        working-directory: maestro-incident
+        timeout-minutes: 16
+        run: |
+          export JAVA_HOME="${JAVA_HOME_17_X64:?runner JDK 17 is missing}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          printf 'JAVA_HOME=%s\n' "$JAVA_HOME" >> "$GITHUB_ENV"
+          printf '%s\n' "$JAVA_HOME/bin" >> "$GITHUB_PATH"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+          export MISE_CONFIG_FILE="$PWD/.config/mise/config.toml"
+          mise trust --yes "$MISE_CONFIG_FILE"
+          mise install --locked maestro
+          bash setup/flutter-install.sh
+          make build-demo-app
+      - name: Observe the first Unicode flow attempt
+        env:
+          DROIDCTL_MAESTRO_CHECKOUT: ${{ github.workspace }}/maestro-incident
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          status=0
+          mise exec -- go test ./internal/adb \
+            -run '^TestPixelLauncherANRTrial$' -count=1 -v -timeout 27m || status=$?
+          if [[ -f "$DROIDCTL_ANR_EVIDENCE/maestro-exit-code" ]]; then
+            read -r flow_status < "$DROIDCTL_ANR_EVIDENCE/maestro-exit-code"
+            if (( flow_status != 0 )); then
+              exit "$flow_status"
+            fi
+          fi
+          exit "$status"
+      - name: Publish privacy-safe trial summary
+        if: always()
+        run: |
+          if [[ -n "${DROIDCTL_ANR_EVIDENCE:-}" && -f "$DROIDCTL_ANR_EVIDENCE/trial-summary.md" ]]; then
+            cat "$DROIDCTL_ANR_EVIDENCE/trial-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '%s\n' 'Pixel Launcher ANR trial summary unavailable.' >> "$GITHUB_STEP_SUMMARY"
+          fi
