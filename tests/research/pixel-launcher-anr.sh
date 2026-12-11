@@ -82,8 +82,72 @@ read_android_metadata() {
   fi
 }
 
-if ! configuration=$(read_android_metadata am_get_config am get-config | sed -n '/^config: /p'); then
+capture_framework_probe() {
+  local probe=$1
+  shift
+  (ulimit -f 1024 && timeout --foreground -k 1s 3s "${device[@]}" "$@") \
+    >"$evidence/framework-$probe.log" 2>&1
+}
+
+record_framework_state() {
+  if ! target 2>/dev/null; then
+    echo 'Framework after metadata failure: transport=unavailable' >&2
+    return
+  fi
+
+  local boot=unavailable server=unavailable pm=unavailable recheck=unavailable
+  local memory=unavailable crash=unavailable service
+  local -A services=([activity]=unavailable [package]=unavailable)
+  if capture_framework_probe boot shell getprop sys.boot_completed &&
+    grep -Fxq 1 "$evidence/framework-boot.log"; then
+    boot=yes
+  fi
+  if capture_framework_probe system-server shell pidof system_server &&
+    grep -Eq '^[0-9]+( [0-9]+)*$' "$evidence/framework-system-server.log"; then
+    server=observed
+  fi
+  for service in activity package; do
+    if capture_framework_probe "$service" shell service check "$service"; then
+      if grep -Fxq "Service $service: found" "$evidence/framework-$service.log"; then
+        services[$service]=found
+      elif grep -Fxq "Service $service: not found" "$evidence/framework-$service.log"; then
+        services[$service]=not_found
+      fi
+    fi
+  done
+  if capture_framework_probe pm shell pm path android && grep -q '^package:/' "$evidence/framework-pm.log"; then
+    pm=ready
+  fi
+  if capture_framework_probe am-recheck shell am get-config && grep -q '^config: ' "$evidence/framework-am-recheck.log"; then
+    recheck=responded
+  fi
+  if capture_framework_probe memory shell cat /proc/meminfo && grep -q '^MemTotal:' "$evidence/framework-memory.log"; then
+    memory=captured
+  fi
+  if capture_framework_probe crash logcat -b crash -d -t 200; then
+    crash=no_marker
+    if grep -Eq 'FATAL EXCEPTION IN SYSTEM PROCESS|Process: system_server([,[:space:]]|$)' "$evidence/framework-crash.log"; then
+      crash=system_server_marker
+    fi
+  fi
+  printf 'Framework after metadata failure: boot_completed=%s system_server=%s activity=%s package=%s pm=%s am_recheck=%s memory=%s crash=%s\n' \
+    "$boot" "$server" "${services[activity]}" "${services[package]}" "$pm" "$recheck" "$memory" "$crash" >&2
+}
+
+if read_android_metadata am_get_config am get-config >"$evidence/environment-config.log"; then
+  configuration=$(sed -n '/^config: /p' "$evidence/environment-config.log")
+else
   configuration=unavailable
+  reason=unclassified
+  if grep -Eiq 'cmd: Failure calling service activity:.*Broken pipe' \
+    "$evidence/environment-config.log" "$evidence/environment-errors.log" 2>/dev/null; then
+    reason=activity_binder_error
+  elif grep -Eiq 'DEAD_OBJECT|DeadObjectException' \
+    "$evidence/environment-config.log" "$evidence/environment-errors.log" 2>/dev/null; then
+    reason=binder_dead_object_reported
+  fi
+  printf 'Android resource configuration error: %s\n' "$reason" >&2
+  record_framework_state
 fi
 {
   date -u +%FT%TZ

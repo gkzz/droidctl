@@ -70,6 +70,12 @@ The alignment results are diagnostic and the job continues to the install attemp
 The job log retains the Android build fingerprint and ID, locale properties, display size and density, and effective resource configuration from `am get-config`.
 If a metadata probe fails, the trial logs the probe label and exit status. The probe's standard error stays in the private `environment-errors.log`.
 If `am get-config` fails, the trial marks the resource configuration as `unavailable` and continues. Other metadata probe failures stop the trial.
+The trial saves the original `am get-config` stdout in the private `environment-config.log` and filters the configuration after a successful command.
+After a failure it logs a fixed Binder label if the captured output reports a recognized error.
+If the original transport is still available, it checks the boot property, `system_server`, the activity and package services, and the Package Manager response.
+It runs one diagnostic `am get-config` recheck and captures guest memory information and up to 200 crash log entries.
+The probes have individual deadlines and output limits. Raw probe output stays in private `framework-*.log` files.
+These probes report the state after the failure and can delay the install attempt. A crash marker can come from an earlier event.
 Fixed log messages identify APK installation, Maestro version verification, and AVD transport verification failures before the flow starts.
 The trial checks that `e2e/apps/demo_app.apk` is nonempty and readable.
 It rechecks the original transport immediately before running `adb install -r` with that transport ID.

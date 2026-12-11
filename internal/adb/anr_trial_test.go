@@ -43,8 +43,13 @@ elif [ "${3:-}" = shell ]; then
   esac
   if [ "$stage" = am_get_config ] &&
     { [ "$TEST_INSTALL_CASE" = metadata-am_get_config ] || [ "$TEST_INSTALL_CASE" = metadata-transport-replaced ]; }; then
+    if [ -f "$DROIDCTL_ANR_EVIDENCE/config-probe-ran" ]; then
+      printf 'config: private retry output\n'
+      exit 0
+    fi
     : > "$DROIDCTL_ANR_EVIDENCE/config-probe-ran"
     printf 'config: private partial output\n'
+    printf 'cmd: Failure calling service activity: Broken pipe (32)\n'
     printf 'private metadata error\n' >&2
     exit 224
   fi
@@ -53,6 +58,10 @@ elif [ "${3:-}" = shell ]; then
     exit "$TEST_INSTALL_STATUS"
   fi
   case "$4" in
+    pidof) printf '4242\n' ;;
+    service) printf 'Service %s: found\n' "$6" ;;
+    cat) printf 'MemTotal: 2097152 kB\nMemAvailable: 123456 kB\n' ;;
+    getprop) [ "$5" != sys.boot_completed ] || printf '1\n' ;;
     df|pm|getconf)
       if [ "$TEST_INSTALL_CASE" = offline ]; then
         printf 'private guest diagnostic error\n' >&2
@@ -65,6 +74,8 @@ elif [ "${3:-}" = shell ]; then
       esac
       ;;
   esac
+elif [ "${3:-}" = logcat ]; then
+  printf 'FATAL EXCEPTION IN SYSTEM PROCESS: private crash detail\n'
 fi`,
 		"timeout": `shift
 if [ "$1" = -k ]; then shift 2; fi
@@ -114,7 +125,7 @@ exec "$@"`,
 					t.Fatal(err)
 				}
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, "bash", "../../tests/research/pixel-launcher-anr.sh", "127.0.0.1:5037", "emulator-5554")
 			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"),
@@ -148,6 +159,25 @@ exec "$@"`,
 			if tc.name == "metadata-am_get_config" || tc.name == "metadata-transport-replaced" {
 				if !strings.Contains(string(out), "Effective Android resource configuration: unavailable") {
 					t.Errorf("want unavailable resource configuration, got %q", out)
+				}
+				raw, err = os.ReadFile(filepath.Join(evidence, "environment-config.log"))
+				if err != nil || !strings.Contains(string(raw), "cmd: Failure calling service activity: Broken pipe (32)") {
+					t.Fatalf("private configuration log lost the original stdout: %v", err)
+				}
+				want := "Framework after metadata failure: transport=unavailable"
+				serverLog := filepath.Join(evidence, "framework-system-server.log")
+				raw, err = os.ReadFile(serverLog)
+				if tc.name == "metadata-am_get_config" {
+					want = "Framework after metadata failure: boot_completed=yes system_server=observed activity=found package=found pm=ready am_recheck=responded memory=captured crash=system_server_marker"
+					if err != nil || string(raw) != "4242\n" || strings.Contains(string(out), "4242") {
+						t.Errorf("system_server PID should only appear in the private log: %v", err)
+					}
+				} else if !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("framework probes ran after the transport changed: %v", err)
+				}
+				if !strings.Contains(string(out), "Android resource configuration error: activity_binder_error") ||
+					!strings.Contains(string(out), want) || strings.Contains(string(out), "Broken pipe (32)") {
+					t.Errorf("want safe framework diagnostics %q, got %q", want, out)
 				}
 			}
 			if tc.evidence != "" {
