@@ -68,6 +68,8 @@ The job builds the incident checkout's demo app and runs its original Unicode ta
 Before launching the emulator, the job checks the built APK for 16 KB ZIP and x86-64 ELF load alignment.
 The alignment results are diagnostic and the job continues to the install attempt.
 The job log retains the Android build fingerprint and ID, locale properties, display size and density, and effective resource configuration from `am get-config`.
+If a metadata probe fails, the Go trial stops before installation and logs the probe label and exit status.
+The probe's standard error stays in the private `environment-errors.log`.
 Fixed log messages identify APK installation, Maestro version verification, and AVD transport verification failures before the flow starts.
 The trial checks that `e2e/apps/demo_app.apk` is nonempty and readable, then runs `adb install -r` on the verified transport ID.
 On an APK install failure, the job logs the exit status, elapsed time, and fixed labels for observed install and Package Manager output.

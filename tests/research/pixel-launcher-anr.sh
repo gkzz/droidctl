@@ -69,16 +69,29 @@ trap 'if [[ -n "$flow_workspace" && "$keep_workspace" == 0 ]]; then rm -rf -- "$
 
 target || { echo 'Dedicated AVD transport verification failed before setup.' >&2; exit 1; }
 device=(adb -t "$transport")
-configuration=$(timeout --foreground 15s "${device[@]}" shell am get-config | sed -n '/^config: /p')
+
+read_android_metadata() {
+  local probe=$1 status
+  shift
+  if { timeout --foreground 15s "${device[@]}" shell "$@" 2>>"$evidence/environment-errors.log"; } 2>/dev/null; then
+    return 0
+  else
+    status=$?
+    printf 'Android metadata probe failed (probe=%s, exit=%s).\n' "$probe" "$status" >&2
+    return "$status"
+  fi
+}
+
+configuration=$(read_android_metadata am_get_config am get-config | sed -n '/^config: /p')
 {
   date -u +%FT%TZ
   for property in ro.build.fingerprint ro.build.id ro.product.locale persist.sys.locale; do
     printf '%s=' "$property"
-    timeout --foreground 15s "${device[@]}" shell getprop "$property"
+    read_android_metadata "getprop_$property" getprop "$property"
   done
   printf 'Effective Android resource configuration: %s\n' "${configuration:-unknown}"
-  timeout --foreground 15s "${device[@]}" shell wm size
-  timeout --foreground 15s "${device[@]}" shell wm density
+  read_android_metadata wm_size wm size
+  read_android_metadata wm_density wm density
 } > "$evidence/environment.txt"
 # Keep the fixed set of Android comparison metadata in the job log.
 cat -- "$evidence/environment.txt"

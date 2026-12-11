@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-func TestANRInstallFailureDiagnostic(t *testing.T) {
+func TestANRSetupFailureDiagnostic(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the ANR research trial requires Linux")
 	}
@@ -30,6 +30,18 @@ elif [ "${3:-}" = install ]; then
   printf '%s' "$TEST_INSTALL_OUTPUT" >&2
   exit "$TEST_INSTALL_STATUS"
 elif [ "${3:-}" = shell ]; then
+  case "$4:${5:-}" in
+    am:get-config) stage=am_get_config ;;
+    getprop:persist.sys.locale) stage=getprop_persist.sys.locale ;;
+    wm:size) stage=wm_size ;;
+    wm:density) stage=wm_density ;;
+    *) stage= ;;
+  esac
+  if [ -n "$stage" ] && [ "$TEST_INSTALL_CASE" = "metadata-$stage" ]; then
+    printf 'private metadata output\n'
+    printf 'private metadata error\n' >&2
+    exit "$TEST_INSTALL_STATUS"
+  fi
   case "$4" in
     df|pm|getconf)
       if [ "$TEST_INSTALL_CASE" = offline ]; then
@@ -67,6 +79,10 @@ exec "$@"`,
 		{"timeout", "", "APK installation failed (adb install, exit=124, reason=timeout).", "mode=unknown pm_response=unobserved pm_code=unknown log_state=empty", 124, false, false},
 		{"local-override", "", "APK installation blocked by local/android.env.", "", 1, true, false},
 		{"missing-apk", "", "APK installation blocked: demo_app.apk is missing, empty, or unreadable.", "", 1, false, true},
+		{"metadata-am_get_config", "", "Android metadata probe failed (probe=am_get_config, exit=224).", "", 224, false, false},
+		{"metadata-getprop_persist.sys.locale", "", "Android metadata probe failed (probe=getprop_persist.sys.locale, exit=73).", "", 73, false, false},
+		{"metadata-wm_size", "", "Android metadata probe failed (probe=wm_size, exit=124).", "", 124, false, false},
+		{"metadata-wm_density", "", "Android metadata probe failed (probe=wm_density, exit=42).", "", 42, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkout, evidence := t.TempDir(), t.TempDir()
@@ -104,12 +120,19 @@ exec "$@"`,
 				t.Errorf("want safe diagnostic %q, got %q", tc.want, out)
 			}
 			raw, err := os.ReadFile(filepath.Join(evidence, "install.log"))
-			if tc.override || tc.missing {
+			metadataFailure := strings.HasPrefix(tc.name, "metadata-")
+			if tc.override || tc.missing || metadataFailure {
 				if !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("installer ran after failed preflight: %v", err)
 				}
 			} else if err != nil || !strings.Contains(string(raw), tc.output) {
 				t.Fatalf("private install log lost the original output: %v", err)
+			}
+			if metadataFailure {
+				raw, err = os.ReadFile(filepath.Join(evidence, "environment-errors.log"))
+				if err != nil || !strings.Contains(string(raw), "private metadata error") {
+					t.Fatalf("private metadata log lost the original stderr: %v", err)
+				}
 			}
 			if tc.evidence != "" {
 				if !strings.Contains(string(out), "elapsed_ms=") || !strings.Contains(string(out), tc.evidence) {
