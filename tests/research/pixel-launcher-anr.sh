@@ -98,25 +98,82 @@ if [[ ! -f "$apk" || ! -s "$apk" || ! -r "$apk" ]]; then
   exit 1
 fi
 install_log="$evidence/install.log"
+install_started=${EPOCHREALTIME/./}
 if (ulimit -f 32768 && timeout --foreground -k 5s 3m "${device[@]}" install -r "$apk") > "$install_log" 2>&1; then
   echo 'APK installation completed.'
 else
   status=$?
-  reason=unclassified
+  elapsed_ms=$(( (${EPOCHREALTIME/./} - install_started) / 1000 ))
+  if (( elapsed_ms < 0 )); then
+    elapsed_ms=unavailable
+  fi
+
+  log_state=unavailable
+  fields='unknown unobserved unknown unclassified'
+  if [[ -f "$install_log" && -r "$install_log" ]]; then
+    if [[ -s "$install_log" ]]; then
+      # Emit fixed labels. The original messages can contain paths and package data.
+      if classified=$(LC_ALL=C awk '
+        BEGIN { mode = "unknown"; pm = "unobserved"; code = "unknown"; first = "unclassified" }
+        function remember(label) { if (first == "unclassified") first = label }
+        { sub(/\r$/, ""); line = tolower($0) }
+        /^Performing Streamed Install$/ { mode = "streamed" }
+        /^Performing Push Install$/ { mode = "push" }
+        /^Performing Incremental Install$/ { mode = "incremental" }
+        /^Success$/ { pm = "success"; code = "unknown" }
+        line ~ /broken pipe/ { remember("broken_pipe") }
+        line ~ /connection reset by peer/ { remember("connection_reset") }
+        line ~ /no space left on device|enospc/ { remember("no_space") }
+        line ~ /connect error for (write|create)|failed to connect/ { remember("adb_connect_error") }
+        line ~ /copy_to_file|failed to (copy|write)/ { remember("adb_copy_failed") }
+        line ~ /failed to (read|open|stat)/ { remember("adb_read_failed") }
+        line ~ /device offline/ { remember("device_offline") }
+        line ~ /^adb: .*device.*not found/ { remember("device_not_found") }
+        line ~ /can.t find service: package/ { remember("pm_service_unavailable") }
+        /Exception occurred while executing/ { pm = "exception"; code = "unknown"; remember("pm_exception") }
+        /^(adb: .*: )?Failure \[/ {
+          pm = "failure"
+          code = "unknown"
+          if (match($0, /Failure \[(INSTALL_FAILED_(INSUFFICIENT_STORAGE|INVALID_APK|NO_MATCHING_ABIS|OLDER_SDK|UPDATE_INCOMPATIBLE|USER_RESTRICTED|VERSION_DOWNGRADE|INTERNAL_ERROR|DEXOPT|TEST_ONLY|CPU_ABI_INCOMPATIBLE)|INSTALL_PARSE_FAILED_NO_CERTIFICATES)[:\]]/)) {
+            code = substr($0, RSTART + length("Failure ["), RLENGTH - length("Failure [") - 1)
+            remember(code)
+          } else {
+            remember("pm_failure_other")
+          }
+        }
+        END { print mode, pm, code, first }
+      ' "$install_log" 2>/dev/null); then
+        fields=$classified
+        log_state=nonempty
+      fi
+    else
+      log_state=empty
+    fi
+  fi
+  read -r mode pm_response pm_code first_error <<< "$fields"
+  reason=$first_error
   if (( status == 124 )); then
     reason=timeout
-  elif [[ -r "$install_log" ]]; then
-    # Emit fixed labels. Package manager messages can contain paths and package data.
-    reason=$(LC_ALL=C awk '
-      /^adb: / && match($0, /Failure \[(INSTALL_FAILED_INSUFFICIENT_STORAGE|INSTALL_FAILED_INVALID_APK|INSTALL_FAILED_NO_MATCHING_ABIS|INSTALL_FAILED_OLDER_SDK|INSTALL_FAILED_UPDATE_INCOMPATIBLE|INSTALL_FAILED_USER_RESTRICTED|INSTALL_FAILED_VERSION_DOWNGRADE|INSTALL_PARSE_FAILED_NO_CERTIFICATES)[:\]]/) {
-        label = substr($0, RSTART + length("Failure ["), RLENGTH - length("Failure [") - 1)
-        exit
-      }
-      /^adb: (error: )?device offline$/ { label = "device_offline"; exit }
-      END { print label ? label : "unclassified" }
-    ' "$install_log" 2>/dev/null) || reason=unclassified
   fi
   printf 'APK installation failed (adb install, exit=%s, reason=%s).\n' "$status" "$reason" >&2
+  printf 'APK install evidence: elapsed_ms=%s mode=%s pm_response=%s pm_code=%s log_state=%s first_error=%s\n' \
+    "$elapsed_ms" "$mode" "$pm_response" "$pm_code" "$log_state" "$first_error" >&2
+
+  # Observe the guest after failure to keep diagnostic probes out of the install path.
+  if ! available=$(timeout --foreground 5s "${device[@]}" shell df -k /data 2>/dev/null |
+    awk 'NR == 2 && $4 ~ /^[0-9]+$/ { print $4 }') || [[ ! "$available" =~ ^[0-9]+$ ]]; then
+    available=unavailable
+  fi
+  pm=unavailable
+  if response=$(timeout --foreground 5s "${device[@]}" shell pm path android 2>/dev/null) &&
+    [[ "$response" == package:/* ]]; then
+    pm=ready
+  fi
+  if ! page_size=$(timeout --foreground 5s "${device[@]}" shell getconf PAGE_SIZE 2>/dev/null) ||
+    [[ ! "${page_size%$'\r'}" =~ ^[0-9]+$ ]]; then
+    page_size=unavailable
+  fi
+  printf 'Guest after install failure: data_available_kib=%s pm=%s page_size=%s\n' "$available" "$pm" "${page_size%$'\r'}" >&2
   exit "$status"
 fi
 version=$(timeout --foreground -k 2s 30s mise exec --locked maestro -- maestro --version 2>"$evidence/maestro-version.log") &&

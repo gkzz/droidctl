@@ -81,6 +81,57 @@ jobs:
           mise install --locked maestro
           bash setup/flutter-install.sh
           make build-demo-app
+      - name: Inspect APK alignment
+        if: ${{ !inputs.boot_only }}
+        continue-on-error: true
+        timeout-minutes: 2
+        working-directory: maestro-incident
+        run: |
+          apk=e2e/apps/demo_app.apk
+          zipalign="$ANDROID_HOME/build-tools/36.0.0/zipalign"
+          readelf="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          if [[ -s "$apk" ]] && "$zipalign" -c -P 16 4 "$apk" >/dev/null 2>&1; then
+            printf 'APK 16 KB ZIP alignment: valid\n'
+          else
+            printf 'APK 16 KB ZIP alignment: invalid or unavailable\n'
+          fi
+
+          lib_list=$(mktemp)
+          lib_file=$(mktemp)
+          elf_report=$(mktemp)
+          trap 'rm -f "$lib_list" "$lib_file" "$elf_report"' EXIT
+          if [[ -s "$apk" && -x "$readelf" ]] && unzip -Z1 "$apk" 'lib/x86_64/*.so' >"$lib_list" 2>/dev/null; then
+            checked=0
+            compatible=0
+            while IFS= read -r lib; do
+              [[ -n "$lib" ]] || continue
+              checked=$((checked + 1))
+              : >"$elf_report"
+              if unzip -p "$apk" "$lib" >"$lib_file" 2>/dev/null &&
+                "$readelf" -lW "$lib_file" >"$elf_report" 2>/dev/null; then
+                alignments=$(awk '$1 == "LOAD" { print $NF }' "$elf_report")
+                lib_ok=true
+                if [[ -z "$alignments" ]]; then
+                  lib_ok=false
+                else
+                  while IFS= read -r alignment; do
+                    if [[ ! "$alignment" =~ ^0x[[:xdigit:]]+$ ]] ||
+                      (( 16#${alignment#0x} < 16384 )); then
+                      lib_ok=false
+                    fi
+                  done <<<"$alignments"
+                fi
+                [[ "$lib_ok" == true ]] && compatible=$((compatible + 1))
+              fi
+            done <"$lib_list"
+            if (( checked > 0 )); then
+              printf 'x86_64 native libraries with 16 KB ELF LOAD alignment: %s/%s\n' "$compatible" "$checked"
+            else
+              printf 'x86_64 native libraries: none found\n'
+            fi
+          else
+            printf 'x86_64 native library alignment: unavailable\n'
+          fi
       - name: Record host capacity before boot
         run: |
           awk '/^MemAvailable:/ { printf "Host available memory: %s KiB\n", $2 }' /proc/meminfo

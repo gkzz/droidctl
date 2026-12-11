@@ -65,11 +65,15 @@ It checks whether the SDK lists `pixel_9` and records any fallback to the defaul
 The research ADB server uses loopback port 5037 so Maestro can discover the dedicated emulator.
 
 The job builds the incident checkout's demo app and runs its original Unicode task once with Maestro 2.12.1.
+Before launching the emulator, the job checks the built APK for 16 KB ZIP and x86-64 ELF load alignment.
+The alignment results are diagnostic and the job continues to the install attempt.
 The job log retains the Android build fingerprint and ID, locale properties, display size and density, and effective resource configuration from `am get-config`.
 Fixed log messages identify APK installation, Maestro version verification, and AVD transport verification failures before the flow starts.
 The trial checks that `e2e/apps/demo_app.apk` is nonempty and readable, then runs `adb install -r` on the verified transport ID.
-On an APK install failure, the job logs the command's exit status and a fixed reason when it recognizes the error.
-The reason is `unclassified` when no known code matches. The full output stays in the private `install.log`.
+On an APK install failure, the job logs the exit status, elapsed time, and fixed labels for observed install and Package Manager output.
+The first error is `unclassified` when no known pattern matches. The full output stays in the private `install.log`.
+After the failure, the job probes the same transport for free space under `/data`, a Package Manager response, and the page size.
+These observations describe the guest after the attempted install. The trial returns the original install exit status.
 The flow receives `E2E_LOCALE=en`. Android keeps the fresh image's default locale, which may differ from the historical locale.
 The workflow uses the runner's JDK 17 and current SDK packages. Treat image revision, Emulator build, hardware profile, and locale differences as comparison conditions.
 

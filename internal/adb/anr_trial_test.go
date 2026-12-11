@@ -27,8 +27,22 @@ elif [ "${3:-}" = install ]; then
   if [ "$#" -ne 5 ] || [ "$1" != -t ] || [ "$2" != 1 ] || [ "$4" != -r ] || [ "$5" != e2e/apps/demo_app.apk ]; then
     exit 99
   fi
-  printf '%s\n' "$TEST_INSTALL_OUTPUT" >&2
+  printf '%s' "$TEST_INSTALL_OUTPUT" >&2
   exit "$TEST_INSTALL_STATUS"
+elif [ "${3:-}" = shell ]; then
+  case "$4" in
+    df|pm|getconf)
+      if [ "$TEST_INSTALL_CASE" = offline ]; then
+        printf 'private guest diagnostic error\n' >&2
+        exit 81
+      fi
+      case "$4" in
+        df) printf 'Filesystem 1K-blocks Used Available Use%% Mounted on\n/private/device 123456 10000 113456 9%% /data\n' ;;
+        pm) printf 'package:/private/framework.apk\n' ;;
+        getconf) printf '16384\n' ;;
+      esac
+      ;;
+  esac
 fi`,
 		"timeout": `shift
 if [ "$1" = -k ]; then shift 2; fi
@@ -41,16 +55,18 @@ exec "$@"`,
 		}
 	}
 	for _, tc := range []struct {
-		name, output, want string
-		status             int
-		override, missing  bool
+		name, output, want, evidence string
+		status                       int
+		override, missing            bool
 	}{
-		{"package-manager", "adb: failed to install /private/example.apk: Failure [INSTALL_FAILED_NO_MATCHING_ABIS: private message]", "APK installation failed (adb install, exit=1, reason=INSTALL_FAILED_NO_MATCHING_ABIS).", 1, false, false},
-		{"unrecognized", "adb: failed to install /private/example.apk: Failure [INSTALL_FAILED_PRIVATE_MESSAGE]", "APK installation failed (adb install, exit=1, reason=unclassified).", 1, false, false},
-		{"offline", "adb: error: device offline", "APK installation failed (adb install, exit=1, reason=device_offline).", 1, false, false},
-		{"timeout", "", "APK installation failed (adb install, exit=124, reason=timeout).", 124, false, false},
-		{"local-override", "", "APK installation blocked by local/android.env.", 1, true, false},
-		{"missing-apk", "", "APK installation blocked: demo_app.apk is missing, empty, or unreadable.", 1, false, true},
+		{"package-manager", "adb: failed to install /private/example.apk: Failure [INSTALL_FAILED_NO_MATCHING_ABIS: private message]", "APK installation failed (adb install, exit=1, reason=INSTALL_FAILED_NO_MATCHING_ABIS).", "mode=unknown pm_response=failure pm_code=INSTALL_FAILED_NO_MATCHING_ABIS log_state=nonempty", 1, false, false},
+		{"unknown-code", "adb: failed to install /private/example.apk: Failure [INSTALL_FAILED_PRIVATE_MESSAGE]", "APK installation failed (adb install, exit=1, reason=pm_failure_other).", "mode=unknown pm_response=failure pm_code=unknown log_state=nonempty", 1, false, false},
+		{"unrecognized", "private unrecognized text", "APK installation failed (adb install, exit=1, reason=unclassified).", "mode=unknown pm_response=unobserved pm_code=unknown log_state=nonempty", 1, false, false},
+		{"broken-pipe", "Performing Streamed Install\nadb: error: Broken pipe\nFailure [INSTALL_FAILED_INTERNAL_ERROR: private detail]", "APK installation failed (adb install, exit=1, reason=broken_pipe).", "mode=streamed pm_response=failure pm_code=INSTALL_FAILED_INTERNAL_ERROR log_state=nonempty", 1, false, false},
+		{"offline", "adb: error: device offline", "APK installation failed (adb install, exit=1, reason=device_offline).", "mode=unknown pm_response=unobserved pm_code=unknown log_state=nonempty", 1, false, false},
+		{"timeout", "", "APK installation failed (adb install, exit=124, reason=timeout).", "mode=unknown pm_response=unobserved pm_code=unknown log_state=empty", 124, false, false},
+		{"local-override", "", "APK installation blocked by local/android.env.", "", 1, true, false},
+		{"missing-apk", "", "APK installation blocked: demo_app.apk is missing, empty, or unreadable.", "", 1, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkout, evidence := t.TempDir(), t.TempDir()
@@ -78,7 +94,7 @@ exec "$@"`,
 				"ADB_SERVER_SOCKET=tcp:127.0.0.1:5037", "ANDROID_SERIAL=emulator-5554",
 				"DROIDCTL_ANR_TRANSPORT_ID=1", "DROIDCTL_ANR_EVIDENCE="+evidence,
 				"DROIDCTL_MAESTRO_CHECKOUT="+checkout, "TEST_INSTALL_OUTPUT="+tc.output,
-				"TEST_INSTALL_STATUS="+strconv.Itoa(tc.status))
+				"TEST_INSTALL_STATUS="+strconv.Itoa(tc.status), "TEST_INSTALL_CASE="+tc.name)
 			out, err := cmd.CombinedOutput()
 			var exitErr *exec.ExitError
 			if !errors.As(err, &exitErr) || exitErr.ExitCode() != tc.status {
@@ -94,6 +110,18 @@ exec "$@"`,
 				}
 			} else if err != nil || !strings.Contains(string(raw), tc.output) {
 				t.Fatalf("private install log lost the original output: %v", err)
+			}
+			if tc.evidence != "" {
+				if !strings.Contains(string(out), "elapsed_ms=") || !strings.Contains(string(out), tc.evidence) {
+					t.Errorf("want install evidence %q, got %q", tc.evidence, out)
+				}
+				guest := "Guest after install failure: data_available_kib=113456 pm=ready page_size=16384"
+				if tc.name == "offline" {
+					guest = "Guest after install failure: data_available_kib=unavailable pm=unavailable page_size=unavailable"
+				}
+				if !strings.Contains(string(out), guest) {
+					t.Errorf("want guest diagnostics %q, got %q", guest, out)
+				}
 			}
 		})
 	}
