@@ -70,46 +70,72 @@ trap 'if [[ -n "$flow_workspace" && "$keep_workspace" == 0 ]]; then rm -rf -- "$
 target || { echo 'Dedicated AVD transport verification failed before setup.' >&2; exit 1; }
 device=(adb -t "$transport")
 
-read_android_metadata() {
-  local probe=$1 status
-  shift
-  if { timeout --foreground 15s "${device[@]}" shell "$@" 2>>"$evidence/environment-errors.log"; } 2>/dev/null; then
-    return 0
-  else
-    status=$?
-    printf 'Android metadata probe failed (probe=%s, exit=%s).\n' "$probe" "$status" >&2
-    return "$status"
+capture_probe() {
+  local deadline=$1 stdout=$2 stderr=$3 remaining
+  shift 3
+  remaining=$((deadline - SECONDS - 1))
+  (( remaining > 0 )) || return 124
+  if (( remaining > 3 )); then
+    remaining=3
   fi
+  { (ulimit -f 1024 && timeout --foreground -k 1s "${remaining}s" "${device[@]}" "$@") \
+    >"$stdout" 2>"$stderr"; } 2>/dev/null
 }
 
 capture_framework_probe() {
-  local probe=$1
-  shift
-  { (ulimit -f 1024 && timeout --foreground -k 1s 3s "${device[@]}" "$@") \
-    >"$evidence/framework-$probe.log" 2>&1; } 2>/dev/null
+  local deadline=$1 probe=$2
+  shift 2
+  capture_probe "$deadline" "$evidence/framework-$probe.log" "$evidence/framework-$probe.stderr.log" "$@"
+}
+
+initial_server_pid=
+last_server_pid=
+record_server_pid() {
+  local phase=$1 deadline=$2 pid state=unavailable previous_state=unavailable
+  if capture_framework_probe "$deadline" "$phase-system-server" shell pidof system_server &&
+    pid=$(tr -d '\r' <"$evidence/framework-$phase-system-server.log") && [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
+    if [[ "$phase" == boot_ready ]]; then
+      initial_server_pid=$pid
+    fi
+    if [[ -n "$initial_server_pid" ]]; then
+      state=unchanged
+      [[ "$pid" == "$initial_server_pid" ]] || state=changed
+    fi
+    if [[ -n "$last_server_pid" ]]; then
+      previous_state=unchanged
+      [[ "$pid" == "$last_server_pid" ]] || previous_state=changed
+    fi
+    last_server_pid=$pid
+    printf 'System server: phase=%s pid_state=%s previous_pid_state=%s\n' "$phase" "$state" "$previous_state" >&2
+    return 0
+  fi
+  printf 'System server: phase=%s pid_state=%s previous_pid_state=%s\n' "$phase" "$state" "$previous_state" >&2
+  return 1
 }
 
 record_framework_state() {
-  local phase=$1
+  local phase=$1 deadline=$((SECONDS + 25))
   if ! target 2>/dev/null; then
     printf 'Framework after %s: transport=unavailable\n' "$phase" >&2
+    printf 'System server: phase=%s pid_state=unavailable previous_pid_state=unavailable\n' "$phase" >&2
+    record_guest_state "$phase" "$deadline" false
     return
   fi
 
   local base="framework-$phase"
   local boot=unavailable server=unavailable pm=unavailable recheck=unavailable
-  local memory=unavailable crash=unavailable service
-  local -A services=([activity]=unavailable [package]=unavailable)
-  if capture_framework_probe "$phase-boot" shell getprop sys.boot_completed &&
+  local memory=unavailable crash=unavailable window_recheck=unavailable service wm_exit
+  local -A services=([activity]=unavailable [package]=unavailable [window]=unavailable)
+  if record_server_pid "$phase" "$deadline"; then
+    server=observed
+  fi
+  record_guest_state "$phase" "$deadline" true
+  if capture_framework_probe "$deadline" "$phase-boot" shell getprop sys.boot_completed &&
     grep -Fxq 1 "$evidence/$base-boot.log"; then
     boot=yes
   fi
-  if capture_framework_probe "$phase-system-server" shell pidof system_server &&
-    grep -Eq '^[0-9]+( [0-9]+)*$' "$evidence/$base-system-server.log"; then
-    server=observed
-  fi
-  for service in activity package; do
-    if capture_framework_probe "$phase-$service" shell service check "$service"; then
+  for service in activity package window; do
+    if capture_framework_probe "$deadline" "$phase-$service" shell service check "$service"; then
       if grep -Fxq "Service $service: found" "$evidence/$base-$service.log"; then
         services[$service]=found
       elif grep -Fxq "Service $service: not found" "$evidence/$base-$service.log"; then
@@ -117,52 +143,73 @@ record_framework_state() {
       fi
     fi
   done
-  if capture_framework_probe "$phase-pm" shell pm path android && grep -q '^package:/' "$evidence/$base-pm.log"; then
+  if capture_framework_probe "$deadline" "$phase-pm" shell pm path android && grep -q '^package:/' "$evidence/$base-pm.log"; then
     pm=responded
   fi
-  if capture_framework_probe "$phase-am-recheck" shell am get-config && grep -q '^config: ' "$evidence/$base-am-recheck.log"; then
+  if capture_framework_probe "$deadline" "$phase-am-recheck" shell am get-config && grep -q '^config: ' "$evidence/$base-am-recheck.log"; then
     recheck=responded
   fi
-  if capture_framework_probe "$phase-memory" shell cat /proc/meminfo && grep -q '^MemTotal:' "$evidence/$base-memory.log"; then
+  if capture_framework_probe "$deadline" "$phase-wm-recheck" shell wm size; then
+    if grep -Eq '^(Physical|Override) size: [0-9]+x[0-9]+' "$evidence/$base-wm-recheck.log"; then
+      window_recheck=responded
+    fi
+  else
+    wm_exit=$?
+    case "$wm_exit" in
+      124) window_recheck=timeout ;;
+      *) window_recheck="exit_$wm_exit" ;;
+    esac
+  fi
+  if capture_framework_probe "$deadline" "$phase-memory" shell cat /proc/meminfo && grep -q '^MemTotal:' "$evidence/$base-memory.log"; then
     memory=captured
   fi
-  if capture_framework_probe "$phase-crash" logcat -b crash -d -t 200; then
+  if capture_framework_probe "$deadline" "$phase-crash" logcat -b crash -d -t 200; then
     crash=no_marker
     if grep -Eq 'FATAL EXCEPTION IN SYSTEM PROCESS|Process: system_server([,[:space:]]|$)' "$evidence/$base-crash.log"; then
       crash=system_server_marker
     fi
   fi
-  printf 'Framework after %s: boot_completed=%s system_server=%s activity=%s package=%s pm_path=%s am_recheck=%s memory=%s crash=%s\n' \
-    "$phase" "$boot" "$server" "${services[activity]}" "${services[package]}" "$pm" "$recheck" "$memory" "$crash" >&2
+  printf 'Framework after %s: boot_completed=%s system_server=%s activity=%s package=%s pm_path=%s am_recheck=%s memory=%s crash=%s window=%s wm_recheck=%s\n' \
+    "$phase" "$boot" "$server" "${services[activity]}" "${services[package]}" "$pm" "$recheck" "$memory" "$crash" "${services[window]}" "$window_recheck" >&2
 
-  if [[ "$phase" == install_failure ]]; then
-    local system_markers='unavailable unavailable unavailable unavailable'
-    if capture_framework_probe "$phase-system" logcat -b system -d -t 300 -v brief '*:E'; then
-      system_markers=$(LC_ALL=C awk '
-        /^[EF]\// {
-          if (/system_server|FATAL EXCEPTION IN SYSTEM PROCESS/) server = 1
-          if (/^[EF]\/PackageInstaller(Session)?[ (]/) installer = 1
-          if (/^[EF]\/installd[ (]/) installd = 1
-          if (tolower($0) ~ /no space left on device|not enough (free )?space|insufficient storage|enospc/) storage = 1
-        }
-        function observed(marker) { return marker ? "present" : "unobserved" }
-        END { print observed(server), observed(installer), observed(installd), observed(storage) }
-      ' "$evidence/$base-system.log" 2>/dev/null) || system_markers='unavailable unavailable unavailable unavailable'
-    fi
-    local system_server package_installer installd storage
-    read -r system_server package_installer installd storage <<< "$system_markers"
-    printf 'System log after install_failure: system_server=%s package_installer=%s installd=%s storage=%s\n' \
-      "$system_server" "$package_installer" "$installd" "$storage" >&2
+  local system_markers='unavailable unavailable unavailable unavailable unavailable unavailable unavailable unavailable'
+  if capture_framework_probe "$deadline" "$phase-system" logcat -b system -d -t 300 -v brief; then
+    system_markers=$(LC_ALL=C awk '
+      /^[WEF]\// {
+        if (/system_server|FATAL EXCEPTION IN SYSTEM PROCESS/) server = 1
+        if (/^[WEF]\/PackageInstaller(Session)?[ (]/) installer = 1
+        if (/^[WEF]\/installd[ (]/) installd = 1
+        line = tolower($0)
+        if (line ~ /no space left on device|not enough (free )?space|insufficient storage|enospc/) storage = 1
+        if (line ~ /outofmemoryerror|out of memory|oom.kill/) oom = 1
+        if (line ~ /^[wef]\/(lmkd|lowmemorykiller)[ (]/) lmkd = 1
+        if (line ~ /^[wef]\/watchdog[ (]|watchdog.*(blocked|kill|timeout)/) watchdog = 1
+        if (line ~ /deadobjectexception|dead_object|binder.*(broken pipe|has died|failed)/) binder = 1
+      }
+      /^[IWEF]\/(lmkd|lowmemorykiller)[ (]/ && tolower($0) ~ /kill|pressure|oom/ { lmkd = 1 }
+      function observed(marker) { return marker ? "present" : "unobserved" }
+      END { print observed(server), observed(installer), observed(installd), observed(storage),
+                  observed(oom), observed(lmkd), observed(watchdog), observed(binder) }
+    ' "$evidence/$base-system.log" 2>/dev/null) ||
+      system_markers='unavailable unavailable unavailable unavailable unavailable unavailable unavailable unavailable'
   fi
+  local system_server package_installer installd storage oom lmkd watchdog binder
+  read -r system_server package_installer installd storage oom lmkd watchdog binder <<< "$system_markers"
+  printf 'System log after %s: system_server=%s package_installer=%s installd=%s storage=%s oom=%s lmkd=%s watchdog=%s binder=%s\n' \
+    "$phase" "$system_server" "$package_installer" "$installd" "$storage" "$oom" "$lmkd" "$watchdog" "$binder" >&2
 }
 
-record_install_guest_state() {
+record_guest_state() {
+  local phase=$1 deadline=$2 have_transport=$3 prefix=install label='install failure'
   local df_exit=unavailable df_state=transport_unavailable available=unavailable
   local source=unavailable page_size=unavailable
-  local df_out="$evidence/install-data-df.stdout.log"
-  if target 2>/dev/null; then
-    if { (ulimit -f 1024 && timeout --foreground -k 1s 5s "${device[@]}" shell df -k /data) \
-      >"$df_out" 2>"$evidence/install-data-df.stderr.log"; } 2>/dev/null; then
+  if [[ "$phase" == metadata_failure ]]; then
+    prefix=metadata
+    label='metadata failure'
+  fi
+  local df_out="$evidence/$prefix-data-df.stdout.log"
+  if [[ "$have_transport" == true ]]; then
+    if capture_probe "$deadline" "$df_out" "$evidence/$prefix-data-df.stderr.log" shell df -k /data; then
       df_exit=0
       df_state=parse_failed
       if available=$(LC_ALL=C awk '
@@ -181,52 +228,101 @@ record_install_guest_state() {
     fi
 
     if [[ "$df_state" != parsed ]]; then
-      if capture_framework_probe install_failure-data-stat shell stat -f -c %a:%S /data &&
+      if capture_framework_probe "$deadline" "$phase-data-stat" shell stat -f -c %a:%S /data &&
         available=$(LC_ALL=C awk -F: '
           /^[0-9]+:[0-9]+[[:space:]]*$/ && $2 > 0 { printf "%.0f\n", int($1 * $2 / 1024) }
-        ' "$evidence/framework-install_failure-data-stat.log" 2>/dev/null) && [[ "$available" =~ ^[0-9]+$ ]]; then
+        ' "$evidence/framework-$phase-data-stat.log" 2>/dev/null) && [[ "$available" =~ ^[0-9]+$ ]]; then
         source=stat
       else
         available=unavailable
       fi
     fi
-    if ! capture_framework_probe install_failure-page-size shell getconf PAGE_SIZE ||
-      ! page_size=$(tr -d '\r' <"$evidence/framework-install_failure-page-size.log") ||
+    if ! capture_framework_probe "$deadline" "$phase-page-size" shell getconf PAGE_SIZE ||
+      ! page_size=$(tr -d '\r' <"$evidence/framework-$phase-page-size.log") ||
       [[ ! "$page_size" =~ ^[0-9]+$ ]]; then
       page_size=unavailable
     fi
   fi
-  printf 'Guest after install failure: data_df_exit=%s data_df_state=%s data_available_kib=%s data_source=%s page_size=%s\n' \
-    "$df_exit" "$df_state" "$available" "$source" "$page_size" >&2
+  printf 'Guest after %s: data_df_exit=%s data_df_state=%s data_available_kib=%s data_source=%s page_size=%s\n' \
+    "$label" "$df_exit" "$df_state" "$available" "$source" "$page_size" >&2
 }
 
-if read_android_metadata am_get_config am get-config >"$evidence/environment-config.log"; then
-  configuration=$(sed -n '/^config: /p' "$evidence/environment-config.log")
-else
-  configuration=unavailable
-  reason=unclassified
-  if grep -Eiq 'cmd: Failure calling service activity:.*Broken pipe' \
-    "$evidence/environment-config.log" "$evidence/environment-errors.log" 2>/dev/null; then
-    reason=activity_binder_error
-  elif grep -Eiq 'DEAD_OBJECT|DeadObjectException' \
-    "$evidence/environment-config.log" "$evidence/environment-errors.log" 2>/dev/null; then
-    reason=binder_dead_object_reported
+metadata_successes=0
+metadata_failures=0
+metadata_first_failure=none
+metadata_binder_error=none
+collect_metadata() {
+  local probe=$1 exit_code label=unclassified started
+  shift
+  local stdout="$evidence/metadata-$probe.stdout.log" stderr="$evidence/metadata-$probe.stderr.log"
+  if capture_probe "$metadata_deadline" "$stdout" "$stderr" shell "$@"; then
+    metadata_successes=$((metadata_successes + 1))
+    metadata_result=$(<"$stdout")
+    printf 'metadata_probe=%s state=ok exit=0 binder_error=none\n' "$probe" >&2
+    return
+  else
+    exit_code=$?
   fi
-  printf 'Android resource configuration error: %s\n' "$reason" >&2
-  record_framework_state metadata_failure
+  metadata_result=unavailable
+  metadata_failures=$((metadata_failures + 1))
+  if grep -Eiq 'cmd: Failure calling service activity:.*Broken pipe' "$stdout" "$stderr" 2>/dev/null; then
+    label=activity_binder_error
+  elif grep -Eiq 'cmd: Failure calling service window:.*Broken pipe' "$stdout" "$stderr" 2>/dev/null; then
+    label=window_binder_error
+  elif grep -Eiq 'DEAD_OBJECT|DeadObjectException' "$stdout" "$stderr" 2>/dev/null; then
+    label=binder_dead_object_reported
+  fi
+  if [[ "$metadata_binder_error" == none || "$metadata_binder_error" == unclassified ]]; then
+    metadata_binder_error=$label
+  fi
+  printf 'Android metadata probe failed (probe=%s, exit=%s).\n' "$probe" "$exit_code" >&2
+  printf 'metadata_probe=%s state=unavailable exit=%s binder_error=%s\n' "$probe" "$exit_code" "$label" >&2
+  if (( metadata_failures == 1 )); then
+    metadata_first_failure=$probe
+    started=$SECONDS
+    record_framework_state metadata_failure || true
+    metadata_deadline=$((metadata_deadline + SECONDS - started))
+  fi
+}
+
+record_server_pid boot_ready "$((SECONDS + 4))" || true
+metadata_deadline=$((SECONDS + 20))
+collect_metadata am_get_config am get-config
+configuration=$metadata_result
+if [[ "$configuration" != unavailable ]]; then
+  configuration=$(sed -n '/^config: /p' <<< "$configuration")
 fi
 {
   date -u +%FT%TZ
   for property in ro.build.fingerprint ro.build.id ro.product.locale persist.sys.locale; do
-    printf '%s=' "$property"
-    read_android_metadata "getprop_$property" getprop "$property"
+    collect_metadata "getprop_$property" getprop "$property"
+    printf '%s=%s\n' "$property" "$metadata_result"
   done
   printf 'Effective Android resource configuration: %s\n' "${configuration:-unknown}"
-  read_android_metadata wm_size wm size
-  read_android_metadata wm_density wm density
+  collect_metadata wm_size wm size
+  if [[ "$metadata_result" == unavailable ]]; then
+    printf 'Display size: unavailable\n'
+  else
+    printf '%s\n' "$metadata_result"
+  fi
+  collect_metadata wm_density wm density
+  if [[ "$metadata_result" == unavailable ]]; then
+    printf 'Display density: unavailable\n'
+  else
+    printf '%s\n' "$metadata_result"
+  fi
 } > "$evidence/environment.txt"
 # Keep the fixed set of Android comparison metadata in the job log.
 cat -- "$evidence/environment.txt"
+metadata_status=complete
+if (( metadata_successes == 0 )); then
+  metadata_status=unavailable
+elif (( metadata_failures > 0 )); then
+  metadata_status=partial
+fi
+printf '%s\n' "$metadata_status" > "$evidence/metadata-status"
+printf 'metadata_status=%s metadata_failure_count=%s metadata_first_failure=%s metadata_binder_error=%s\n' \
+  "$metadata_status" "$metadata_failures" "$metadata_first_failure" "$metadata_binder_error"
 
 cd "$checkout"
 export MISE_CONFIG_FILE="$checkout/.config/mise/config.toml"
@@ -243,16 +339,27 @@ if [[ ! -f "$apk" || ! -s "$apk" || ! -r "$apk" ]]; then
   exit 1
 fi
 target 2>/dev/null || { echo 'Dedicated AVD transport verification failed before installation.' >&2; exit 1; }
+record_server_pid before_install "$((SECONDS + 4))" || true
+target 2>/dev/null || { echo 'Dedicated AVD transport verification failed before installation.' >&2; exit 1; }
 install_log="$evidence/install.log"
 install_started=${EPOCHREALTIME/./}
+boot_ready_ms=${DROIDCTL_ANR_BOOT_READY_MS:-}
+boot_to_install_ms=unavailable
+if [[ "$boot_ready_ms" =~ ^[1-9][0-9]{0,15}$ ]] && (( install_started / 1000 >= boot_ready_ms )); then
+  boot_to_install_ms=$((install_started / 1000 - boot_ready_ms))
+fi
+printf 'APK install timing: boot_to_install_ms=%s\n' "$boot_to_install_ms"
 if (ulimit -f 32768 && timeout --foreground -k 5s 3m "${device[@]}" install -r "$apk") > "$install_log" 2>&1; then
+  printf 'succeeded\n' > "$evidence/apk-install-status"
   echo 'APK installation completed.'
 else
   status=$?
+  printf 'failed\n' > "$evidence/apk-install-status" || true
   elapsed_ms=$(( (${EPOCHREALTIME/./} - install_started) / 1000 ))
   if (( elapsed_ms < 0 )); then
     elapsed_ms=unavailable
   fi
+  record_framework_state install_failure || true
 
   log_state=unavailable
   fields='unknown unobserved unknown unclassified unknown unknown unknown unknown unknown'
@@ -366,8 +473,6 @@ else
       "$operation" "$exception" "$stage" "$detail" "$cause" >&2
   fi
 
-  record_install_guest_state || true
-  record_framework_state install_failure || true
   exit "$status"
 fi
 version=$(timeout --foreground -k 2s 30s mise exec --locked maestro -- maestro --version 2>"$evidence/maestro-version.log") &&

@@ -92,13 +92,17 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 	t.Logf("emulator arguments = %q", emulator.Args[1:])
 	startResearchProcess(t, emulator)
 	id := waitForResearchDevice(t, ctx, "ANR trial boot", 10*time.Minute, true)
+	bootReadyMS := time.Now().UnixMilli()
 	if bootOnly {
 		t.Log("Boot-only trial reached Android boot readiness")
 		return
 	}
 
 	cmd := exec.CommandContext(ctx, "bash", "../../tests/research/pixel-launcher-anr.sh", endpoint, researchSerial)
-	cmd.Env = append(os.Environ(), "DROIDCTL_ANR_TRANSPORT_ID="+strconv.FormatUint(id, 10))
+	cmd.Env = append(os.Environ(),
+		"DROIDCTL_ANR_TRANSPORT_ID="+strconv.FormatUint(id, 10),
+		"DROIDCTL_ANR_BOOT_READY_MS="+strconv.FormatInt(bootReadyMS, 10),
+	)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	trialErr := runANRProcess(cmd, evidence, 15*time.Second)
 	if trialErr != nil {
@@ -179,7 +183,21 @@ func writeANRTrialSummary(evidence, result string) error {
 			exitStatus = strconv.FormatUint(code, 10)
 		}
 	}
-	summary := fmt.Sprintf("### Pixel Launcher ANR trial\n\n- Trial: %s\n- Maestro flow exit code: %s\n", result, exitStatus)
+	metadataStatus := "not reached"
+	if raw, err := os.ReadFile(filepath.Join(evidence, "metadata-status")); err == nil {
+		switch strings.TrimSpace(string(raw)) {
+		case "complete", "partial", "unavailable":
+			metadataStatus = strings.TrimSpace(string(raw))
+		}
+	}
+	installStatus := "not reached"
+	if raw, err := os.ReadFile(filepath.Join(evidence, "apk-install-status")); err == nil {
+		switch strings.TrimSpace(string(raw)) {
+		case "succeeded", "failed":
+			installStatus = strings.TrimSpace(string(raw))
+		}
+	}
+	summary := fmt.Sprintf("### Pixel Launcher ANR trial\n\n- Trial: %s\n- Metadata completeness: %s\n- APK install: %s\n- Maestro flow exit code: %s\n- ANR assessment: not assessed\n", result, metadataStatus, installStatus, exitStatus)
 	for _, artifact := range []struct{ label, filename string }{
 		{"Screenshot", "screenshot.png"},
 		{"UI hierarchy", "hierarchy.xml"},

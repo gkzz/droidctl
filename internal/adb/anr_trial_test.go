@@ -23,11 +23,15 @@ func TestANRSetupFailureDiagnostic(t *testing.T) {
 		"git": "printf '%s\\n' 2798268c9468b14be320d7a1126c7cee7eaf3bc3",
 		"adb": `if [ "$1" = devices ]; then
   id=1
-  if { [ "$TEST_INSTALL_CASE" = metadata-transport-replaced ] && [ -f "$DROIDCTL_ANR_EVIDENCE/config-probe-ran" ]; } ||
+  if { [ "$TEST_INSTALL_CASE" = metadata-transport-replaced ] && [ -f "$DROIDCTL_ANR_EVIDENCE/metadata-failure-ran" ]; } ||
     { [ "$TEST_INSTALL_CASE" = install-transport-replaced ] && [ -f "$DROIDCTL_ANR_EVIDENCE/install.log" ]; }; then
     id=2
   fi
-  printf 'List of devices attached\nemulator-5554 device transport_id:%s\n' "$id"
+  if [ "$TEST_INSTALL_CASE" = metadata-transport-lost ] && [ -f "$DROIDCTL_ANR_EVIDENCE/metadata-failure-ran" ]; then
+    printf 'List of devices attached\n'
+  else
+    printf 'List of devices attached\nemulator-5554 device transport_id:%s\n' "$id"
+  fi
 elif [ "${3:-}" = install ]; then
   if [ "$#" -ne 5 ] || [ "$1" != -t ] || [ "$2" != 1 ] || [ "$4" != -r ] || [ "$5" != e2e/apps/demo_app.apk ]; then
     exit 99
@@ -42,27 +46,51 @@ elif [ "${3:-}" = shell ]; then
     wm:density) stage=wm_density ;;
     *) stage= ;;
   esac
-  if [ "$stage" = am_get_config ] &&
-    { [ "$TEST_INSTALL_CASE" = metadata-am_get_config ] || [ "$TEST_INSTALL_CASE" = metadata-transport-replaced ]; }; then
-    if [ -f "$DROIDCTL_ANR_EVIDENCE/config-probe-ran" ]; then
-      printf 'config: private retry output\n'
-      exit 0
+  fail_metadata=0
+  case "$TEST_INSTALL_CASE:$stage" in
+    metadata-multiple:wm_size|metadata-multiple:wm_density|metadata-multiple:getprop_persist.sys.locale)
+      fail_metadata=1
+      ;;
+    metadata-am_get_config:am_get_config|metadata-wm_size:wm_size|metadata-wm_density:wm_density|metadata-transport-replaced:am_get_config|metadata-transport-lost:am_get_config|metadata-diagnostic-failed:wm_size|metadata-system-server-changed:wm_size)
+      if [ ! -f "$DROIDCTL_ANR_EVIDENCE/metadata-failure-ran" ]; then
+        fail_metadata=1
+        : > "$DROIDCTL_ANR_EVIDENCE/metadata-failure-ran"
+      fi
+      ;;
+  esac
+  if [ "$fail_metadata" = 1 ]; then
+    if [ "$stage" = am_get_config ]; then
+      printf 'config: private partial output\n'
+      printf 'cmd: Failure calling service activity: Broken pipe (32)\n'
+    else
+      printf 'cmd: Failure calling service window: Broken pipe (32)\n'
     fi
-    : > "$DROIDCTL_ANR_EVIDENCE/config-probe-ran"
-    printf 'config: private partial output\n'
-    printf 'cmd: Failure calling service activity: Broken pipe (32)\n'
     printf 'private metadata error\n' >&2
-    exit 224
+    exit "${TEST_METADATA_FAILURE_STATUS:-224}"
   fi
-  if [ -n "$stage" ] && [ "$TEST_INSTALL_CASE" = "metadata-$stage" ]; then
-    printf 'private metadata error\n' >&2
-    exit "$TEST_INSTALL_STATUS"
+  if [ "$TEST_INSTALL_CASE" = metadata-diagnostic-failed ] &&
+    { [ "$4" = service ] || [ "$4" = logcat ]; }; then
+    printf 'private diagnostic error\n' >&2
+    exit 73
   fi
   case "$4" in
-    pidof) printf '4242\n' ;;
+    pidof)
+      if [ "$TEST_INSTALL_CASE" = metadata-system-server-changed ] &&
+        [ -f "$DROIDCTL_ANR_EVIDENCE/metadata-failure-ran" ]; then
+        printf '5252\n'
+      else
+        printf '4242\n'
+      fi
+      ;;
     service) printf 'Service %s: found\n' "$6" ;;
     cat) printf 'MemTotal: 2097152 kB\nMemAvailable: 123456 kB\n' ;;
     getprop) [ "$5" != sys.boot_completed ] || printf '1\n' ;;
+    wm)
+      case "$5" in
+        size) printf 'Physical size: 320x640\n' ;;
+        density) printf 'Physical density: 160\n' ;;
+      esac
+      ;;
     df|stat|pm|getconf)
       if [ "$TEST_INSTALL_CASE" = offline ]; then
         printf 'private guest diagnostic error\n' >&2
@@ -121,11 +149,14 @@ exec "$@"`,
 		{"install-transport-replaced", "synthetic install error", "APK installation failed (adb install, exit=1, reason=unclassified).", "mode=unknown pm_response=unobserved pm_code=unknown log_state=nonempty", 1, false, false},
 		{"local-override", "", "APK installation blocked by local/android.env.", "", 1, true, false},
 		{"missing-apk", "", "APK installation blocked: demo_app.apk is missing, empty, or unreadable.", "", 1, false, true},
-		{"metadata-am_get_config", "synthetic install error", "Android metadata probe failed (probe=am_get_config, exit=224).", "mode=unknown pm_response=unobserved pm_code=unknown log_state=nonempty", 1, false, false},
-		{"metadata-transport-replaced", "", "Dedicated AVD transport verification failed before installation.", "", 1, false, false},
-		{"metadata-getprop_persist.sys.locale", "", "Android metadata probe failed (probe=getprop_persist.sys.locale, exit=73).", "", 73, false, false},
-		{"metadata-wm_size", "", "Android metadata probe failed (probe=wm_size, exit=124).", "", 124, false, false},
-		{"metadata-wm_density", "", "Android metadata probe failed (probe=wm_density, exit=42).", "", 42, false, false},
+		{"metadata-am_get_config", "synthetic install error", "APK installation failed (adb install, exit=1, reason=unclassified).", "metadata_status=partial metadata_failure_count=1 metadata_first_failure=am_get_config", 1, false, false},
+		{"metadata-transport-replaced", "synthetic install error", "Dedicated AVD transport verification failed before installation.", "", 1, false, false},
+		{"metadata-transport-lost", "synthetic install error", "Dedicated AVD transport verification failed before installation.", "", 1, false, false},
+		{"metadata-wm_size", "install error after metadata", "APK installation failed (adb install, exit=1, reason=unclassified).", "metadata_status=partial metadata_failure_count=1 metadata_first_failure=wm_size", 1, false, false},
+		{"metadata-wm_density", "install error after metadata", "APK installation failed (adb install, exit=1, reason=unclassified).", "metadata_status=partial metadata_failure_count=1 metadata_first_failure=wm_density", 1, false, false},
+		{"metadata-multiple", "install error after metadata", "APK installation failed (adb install, exit=1, reason=unclassified).", "metadata_status=partial metadata_failure_count=3 metadata_first_failure=getprop_persist.sys.locale", 1, false, false},
+		{"metadata-diagnostic-failed", "install error after metadata", "APK installation failed (adb install, exit=1, reason=unclassified).", "Framework after metadata_failure:", 1, false, false},
+		{"metadata-system-server-changed", "install error after metadata", "APK installation failed (adb install, exit=1, reason=unclassified).", "System server: phase=metadata_failure pid_state=changed", 1, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkout, evidence := t.TempDir(), t.TempDir()
@@ -164,41 +195,74 @@ exec "$@"`,
 			}
 			raw, err := os.ReadFile(filepath.Join(evidence, "install.log"))
 			metadataFailure := strings.HasPrefix(tc.name, "metadata-")
-			if tc.override || tc.missing || (metadataFailure && tc.name != "metadata-am_get_config") {
+			transportFailure := tc.name == "metadata-transport-replaced" || tc.name == "metadata-transport-lost"
+			if tc.override || tc.missing || transportFailure {
 				if !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("installer ran after failed preflight: %v", err)
+					t.Fatalf("installer ran after transport revalidation failed: %v", err)
 				}
 			} else if err != nil || !strings.Contains(string(raw), tc.output) {
 				t.Fatalf("private install log lost the original output: %v", err)
 			}
 			if metadataFailure {
-				raw, err = os.ReadFile(filepath.Join(evidence, "environment-errors.log"))
-				if err != nil || !strings.Contains(string(raw), "private metadata error") {
-					t.Fatalf("private metadata log lost the original stderr: %v", err)
+				if tc.name != "metadata-transport-replaced" && tc.name != "metadata-transport-lost" {
+					for _, probe := range metadataProbeNames(tc.name) {
+						for _, suffix := range []string{"stdout", "stderr"} {
+							raw, err = os.ReadFile(filepath.Join(evidence, "metadata-"+probe+"."+suffix+".log"))
+							if err != nil {
+								t.Fatalf("missing private metadata %s evidence for %s: %v", suffix, probe, err)
+							}
+							if suffix == "stderr" && !strings.Contains(string(raw), "private metadata error") {
+								t.Errorf("private metadata stderr lost the original error for %s", probe)
+							}
+							if strings.Contains(string(out), "private metadata error") || strings.Contains(string(out), "Broken pipe (32)") {
+								t.Errorf("raw metadata error escaped to job output: %q", out)
+							}
+						}
+					}
 				}
 			}
-			if tc.name == "metadata-am_get_config" || tc.name == "metadata-transport-replaced" {
+			if tc.name == "metadata-am_get_config" {
 				if !strings.Contains(string(out), "Effective Android resource configuration: unavailable") {
 					t.Errorf("want unavailable resource configuration, got %q", out)
 				}
-				raw, err = os.ReadFile(filepath.Join(evidence, "environment-config.log"))
+				raw, err = os.ReadFile(filepath.Join(evidence, "metadata-am_get_config.stdout.log"))
 				if err != nil || !strings.Contains(string(raw), "cmd: Failure calling service activity: Broken pipe (32)") {
 					t.Fatalf("private configuration log lost the original stdout: %v", err)
 				}
-				want := "Framework after metadata_failure: transport=unavailable"
-				serverLog := filepath.Join(evidence, "framework-metadata_failure-system-server.log")
-				raw, err = os.ReadFile(serverLog)
-				if tc.name == "metadata-am_get_config" {
-					want = "Framework after metadata_failure: boot_completed=yes system_server=observed activity=found package=found pm_path=responded am_recheck=responded memory=captured crash=system_server_marker"
-					if err != nil || string(raw) != "4242\n" || strings.Contains(string(out), "4242") {
-						t.Errorf("system_server PID should only appear in the private log: %v", err)
-					}
-				} else if !errors.Is(err, os.ErrNotExist) {
-					t.Errorf("framework probes ran after the transport changed: %v", err)
+				if !strings.Contains(string(out), "metadata_probe=am_get_config state=unavailable exit=224 binder_error=activity_binder_error") {
+					t.Errorf("want sanitized activity binder label, got %q", out)
 				}
-				if !strings.Contains(string(out), "Android resource configuration error: activity_binder_error") ||
-					!strings.Contains(string(out), want) || strings.Contains(string(out), "Broken pipe (32)") {
-					t.Errorf("want safe framework diagnostics %q, got %q", want, out)
+			}
+			if metadataFailure && !transportFailure {
+				status, err := os.ReadFile(filepath.Join(evidence, "metadata-status"))
+				if err != nil || string(status) != "partial\n" {
+					t.Errorf("metadata status evidence should be partial: %q, %v", status, err)
+				}
+				status, err = os.ReadFile(filepath.Join(evidence, "apk-install-status"))
+				if err != nil || string(status) != "failed\n" {
+					t.Errorf("metadata failure should not replace the APK install failure status: %q, %v", status, err)
+				}
+				if !strings.Contains(string(out), "metadata_status=partial") || !strings.Contains(string(out), "metadata_failure_count=") {
+					t.Errorf("metadata status summary missing: %q", out)
+				}
+			}
+			if !metadataFailure && !tc.override && !tc.missing && tc.name != "install-transport-replaced" {
+				metadataStatus, err := os.ReadFile(filepath.Join(evidence, "metadata-status"))
+				if err != nil || string(metadataStatus) != "complete\n" {
+					t.Errorf("successful metadata probes should be recorded independently: %q, %v", metadataStatus, err)
+				}
+				apkStatus, err := os.ReadFile(filepath.Join(evidence, "apk-install-status"))
+				if err != nil || string(apkStatus) != "failed\n" {
+					t.Errorf("APK install failure status should remain available: %q, %v", apkStatus, err)
+				}
+			}
+			if tc.name == "metadata-transport-replaced" || tc.name == "metadata-transport-lost" {
+				if !strings.Contains(string(out), "metadata_status=partial") || !strings.Contains(string(out), "Dedicated AVD transport verification failed before installation.") {
+					t.Errorf("metadata status should be retained while refusing an invalid transport: %q", out)
+				}
+				metadataStatus, err := os.ReadFile(filepath.Join(evidence, "metadata-status"))
+				if err != nil || string(metadataStatus) != "partial\n" {
+					t.Errorf("transport failure should preserve partial metadata status: %q, %v", metadataStatus, err)
 				}
 			}
 			if tc.evidence != "" {
@@ -262,6 +326,21 @@ exec "$@"`,
 				}
 			}
 		})
+	}
+}
+
+func metadataProbeNames(testCase string) []string {
+	switch testCase {
+	case "metadata-am_get_config":
+		return []string{"am_get_config"}
+	case "metadata-wm_size", "metadata-diagnostic-failed", "metadata-system-server-changed":
+		return []string{"wm_size"}
+	case "metadata-wm_density":
+		return []string{"wm_density"}
+	case "metadata-multiple":
+		return []string{"getprop_persist.sys.locale", "wm_size", "wm_density"}
+	default:
+		return nil
 	}
 }
 

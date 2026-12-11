@@ -68,14 +68,17 @@ The job builds the incident checkout's demo app and runs its original Unicode ta
 Before launching the emulator, the job checks the built APK for 16 KB ZIP and x86-64 ELF load alignment.
 The alignment results are diagnostic and the job continues to the install attempt.
 The job log retains the Android build fingerprint and ID, locale properties, display size and density, and effective resource configuration from `am get-config`.
-If a metadata probe fails, the trial logs the probe label and exit status. The probe's standard error stays in the private `environment-errors.log`.
-If `am get-config` fails, the trial marks the resource configuration as `unavailable` and continues. Other metadata probe failures stop the trial.
-The trial saves the original `am get-config` stdout in the private `environment-config.log` and filters the configuration after a successful command.
-After a failure it logs a fixed Binder label if the captured output reports a recognized error.
-If the original transport is still available, it checks the boot property, `system_server`, the activity and package services, and the Package Manager response.
-It runs one diagnostic `am get-config` recheck and captures guest memory information and up to 200 crash log entries.
-The probes have individual deadlines and output limits. Raw output stays in private files named for the trigger, `metadata_failure` or `install_failure`.
-The metadata probes report the state after the failure and can delay the install attempt. A crash marker can come from an earlier event.
+Metadata probes record a command's exit status and mark a failed value as `unavailable`. The trial continues collecting the other values.
+Each probe stores stdout and stderr separately in private evidence. The job logs fixed labels for recognized ActivityManager and WindowManager Binder errors.
+The trial records metadata completeness, the failure count, and the first failed probe separately from the install and Maestro outcomes.
+The first metadata failure and an install failure each trigger a diagnostic snapshot on the original transport.
+The snapshot probes the boot property, `system_server`, the activity, window, and package services, and the Package Manager response.
+It rechecks `am get-config` and `wm size` once and captures memory information, storage, and bounded system and crash log output.
+The job reports fixed log markers for framework, storage, memory pressure, and Binder errors.
+The trial compares the private `system_server` PID observations at boot readiness, the first metadata failure, before installation, and after an install failure.
+The metadata probes share a 20-second budget. Each failure snapshot has a separate 25-second budget and stores raw output by phase.
+Individual probes have time and output limits. A failure snapshot can delay installation, and the job reports elapsed time from boot readiness to installation.
+A crash marker can come from an earlier event.
 Fixed log messages identify APK installation, Maestro version verification, and AVD transport verification failures before the flow starts.
 The trial checks that `e2e/apps/demo_app.apk` is nonempty and readable.
 It rechecks the original transport immediately before running `adb install -r` with that transport ID.
@@ -95,7 +98,8 @@ The workflow has a 45-minute ceiling. The Go trial stops after 25 minutes and re
 Setup, boot, Maestro, and ADB evidence capture also have individual time limits.
 The Go trial owns the ADB server and emulator process groups and stops them during test cleanup, including test failures.
 The shell runner bounds Maestro and each ADB capture, preserves the first Maestro exit code, and continues collecting after a flow failure.
-The GitHub Step Summary contains only a privacy-safe trial result and fixed status labels.
+The GitHub Step Summary includes metadata completeness, APK installation status, the Maestro exit code, and evidence availability.
+The trial records ANR assessment as `not assessed` because the collected evidence requires review.
 GitHub-hosted runner storage is temporary. Raw captures and Maestro debug artifacts disappear when the job ends.
 If ANR appears only in CI, its details cannot be recovered from that run. Use the local procedure below to save raw evidence.
 
