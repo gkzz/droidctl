@@ -57,7 +57,7 @@ func TestEmulatorTransportContinuity(t *testing.T) {
 		t.Fatal("expected the research server to start without a device")
 	}
 	stopEmulator := startResearchEmulator(t, avd)
-	firstID := waitForResearchDevice(t, "first boot", 5*time.Minute, true)
+	firstID := waitForResearchDevice(t, t.Context(), "first boot", 5*time.Minute, true)
 	for _, name := range []string{
 		"ro.build.version.sdk", "ro.build.id", "ro.build.fingerprint",
 		"ro.product.cpu.abi", "ro.product.locale", "persist.sys.locale",
@@ -87,7 +87,7 @@ func TestEmulatorTransportContinuity(t *testing.T) {
 	}
 
 	startResearchEmulator(t, avd)
-	secondID := waitForResearchDevice(t, "AVD restart", 5*time.Minute, true)
+	secondID := waitForResearchDevice(t, t.Context(), "AVD restart", 5*time.Minute, true)
 	avdRestartDuration := time.Since(avdRestartStart)
 	reportResearchContinuity(t, "AVD restart", firstSocket, firstID, secondID)
 	checkResearchIdleControl(t, "AVD restart", secondID, avdRestartDuration)
@@ -96,7 +96,7 @@ func TestEmulatorTransportContinuity(t *testing.T) {
 	serverRestartStart := time.Now()
 	stopServer()
 	startResearchServer(t, socket)
-	replacementID := waitForResearchDevice(t, "ADB server restart", 90*time.Second, false)
+	replacementID := waitForResearchDevice(t, t.Context(), "ADB server restart", 90*time.Second, false)
 	serverRestartDuration := time.Since(serverRestartStart)
 	reportResearchContinuity(t, "ADB server restart", secondSocket, secondID, replacementID)
 	checkResearchIdleControl(t, "ADB server restart", replacementID, serverRestartDuration)
@@ -188,7 +188,8 @@ func dialResearchSocket(ctx context.Context) (net.Conn, error) {
 	var dialer net.Dialer
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	conn, err := dialer.DialContext(ctx, "tcp4", researchEndpoint)
+	endpoint := strings.TrimPrefix(os.Getenv("ADB_SERVER_SOCKET"), "tcp:")
+	conn, err := dialer.DialContext(ctx, "tcp4", endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -249,9 +250,9 @@ func parseResearchDevice(t *testing.T, rows string) (Device, bool) {
 	return devices[0], true
 }
 
-func waitForResearchDevice(t *testing.T, phase string, timeout time.Duration, boot bool) uint64 {
+func waitForResearchDevice(t *testing.T, parent context.Context, phase string, timeout time.Duration, boot bool) uint64 {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	var previous string
 	var lastError error
@@ -293,7 +294,7 @@ func waitForResearchDevice(t *testing.T, phase string, timeout time.Duration, bo
 		}
 		time.Sleep(time.Second)
 	}
-	t.Fatalf("%s: timed out waiting for the emulator (last polling error: %v)", phase, lastError)
+	t.Fatalf("%s: waiting for the emulator: %v (last polling error: %v)", phase, ctx.Err(), lastError)
 	return 0
 }
 

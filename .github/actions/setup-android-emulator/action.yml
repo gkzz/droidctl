@@ -17,6 +17,9 @@ inputs:
   profile:
     description: AVD hardware profile ID. Empty selects the SDK default.
     default: ""
+  allow-default-profile:
+    description: Use the SDK default if the requested ID is absent from avdmanager list device.
+    default: "false"
   install-sdk:
     description: Install platform-tools, emulator, and the requested image with sdkmanager
     default: "false"
@@ -32,6 +35,7 @@ runs:
         ANDROID_USER_HOME: ${{ inputs.android-user-home }}
         CLI_TOOLS: ${{ inputs.command-line-tools }}
         PROFILE: ${{ inputs.profile }}
+        ALLOW_DEFAULT_PROFILE: ${{ inputs.allow-default-profile }}
         INSTALL_SDK: ${{ inputs.install-sdk }}
       run: |
         export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
@@ -53,6 +57,13 @@ runs:
         grep -E '^Pkg[.]Revision=[0-9]+([.][0-9]+)*$' "$image_properties"
         cat "$image_properties"
         args=(create avd --name "$AVD_NAME" --package "$IMAGE")
+        if [[ -n "$PROFILE" && "$ALLOW_DEFAULT_PROFILE" == true ]]; then
+          profiles=$("$cmdline_bin/avdmanager" list device)
+          if ! awk -F '"' -v profile="$PROFILE" '$1 ~ /^id:/ && $2 == profile { found = 1 } END { exit !found }' <<< "$profiles"; then
+            printf 'AVD profile %s unavailable. Using the SDK default for this comparison.\n' "$PROFILE"
+            PROFILE=
+          fi
+        fi
         if [[ -n "$PROFILE" ]]; then
           args+=(--device "$PROFILE")
         fi

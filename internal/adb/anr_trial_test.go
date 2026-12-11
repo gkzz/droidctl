@@ -1,0 +1,158 @@
+package adb
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func TestANRTrialSummary(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"maestro-exit-code": "37\n",
+		"hierarchy.xml":     "private UI text",
+		"screenshot.png":    "private screenshot",
+		"maestro.log":       "private debug message",
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	artifacts := filepath.Join(dir, "maestro-artifacts")
+	if err := os.Mkdir(artifacts, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"android-unicode-field-en-baseline.png", "android-unicode-field-en-baseline-state.txt"} {
+		if err := os.WriteFile(filepath.Join(artifacts, name), []byte("baseline"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writeANRTrialSummary(dir, "failed"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "trial-summary.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := string(data)
+	for _, line := range []string{"Trial: failed", "Maestro flow exit code: 37", "UI hierarchy: collected", "Logcat: unavailable", "Maestro-generated artifacts: unavailable"} {
+		if !strings.Contains(summary, line+"\n") {
+			t.Errorf("missing %q: %s", line, summary)
+		}
+	}
+	if strings.Contains(summary, "private") || strings.Contains(summary, dir) {
+		t.Fatalf("summary contains raw evidence or its path: %s", summary)
+	}
+	if err := os.WriteFile(filepath.Join(artifacts, "maestro.log"), []byte("private debug output"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeANRTrialSummary(dir, "failed"); err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(filepath.Join(dir, "trial-summary.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "Maestro-generated artifacts: collected\n") || strings.Contains(string(data), "private") {
+		t.Fatalf("summary should report artifact presence without its contents: %s", data)
+	}
+}
+
+func TestANRProcessCleansUpDescendants(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses Linux procfs to check descendant state")
+	}
+	for _, tc := range []struct {
+		name     string
+		deadline time.Duration
+		end      string
+	}{
+		{name: "failure", deadline: 5 * time.Second, end: "exit 37"},
+		{name: "deadline", deadline: time.Second, end: "wait"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pidFile := filepath.Join(t.TempDir(), "pid")
+			ctx, cancel := context.WithTimeout(t.Context(), tc.deadline)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "sh", "-c", `trap '' TERM; sleep 60 & echo "$!" > "$1"; `+tc.end, "sh", pidFile)
+			err := runANRProcess(cmd, t.TempDir(), 100*time.Millisecond)
+			if err == nil {
+				t.Fatal("expected trial subprocess to fail")
+			}
+			if tc.name == "failure" {
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 37 {
+					t.Fatalf("original exit 37 was lost: %v", err)
+				}
+			} else if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				t.Fatalf("expected deadline expiry: %v", err)
+			}
+			pidBytes, err := os.ReadFile(pidFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pid, err := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for until := time.Now().Add(time.Second); time.Now().Before(until); {
+				state, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+				if errors.Is(err, os.ErrNotExist) || strings.Contains(string(state), ") Z ") {
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			t.Fatalf("descendant %d is still running", pid)
+		})
+	}
+}
+
+func TestANRProcessCleansUpFlowGroupAfterWrapperIsKilled(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses GNU timeout and Linux procfs")
+	}
+	if _, err := exec.LookPath("timeout"); err != nil {
+		t.Skip("GNU timeout is required")
+	}
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", "-c", `
+		timeout 30s bash -c '
+			printf "%s\n" "$PPID" > "$1/maestro-process-group"
+			cp "$1/maestro-process-group" "$1/pid"
+			kill -KILL "$2"
+			exec sleep 30
+		' flow "$1" "$$" &
+		wait
+	`, "trial", dir)
+	if err := runANRProcess(cmd, dir, 100*time.Millisecond); err == nil {
+		t.Fatal("expected the wrapper to be killed")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 1 {
+		t.Fatalf("invalid flow group %q", data)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
+	for until := time.Now().Add(time.Second); time.Now().Before(until); {
+		state, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+		if errors.Is(err, os.ErrNotExist) || strings.Contains(string(state), ") Z ") {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("flow group leader %d is still running", pid)
+}

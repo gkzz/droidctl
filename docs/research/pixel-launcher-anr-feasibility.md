@@ -56,34 +56,50 @@ A macOS device-validation host was unavailable. droidctl CI runs host checks on 
 | Fresh verification | Unverified. No post-action hierarchy or screenshot. |
 | Fixtures | Pending sanitized device captures. Historical evidence remains linked upstream. |
 
-## Dedicated host plan
+## Workflow and local evidence
 
-The first candidate is a `workflow_dispatch` research workflow on a GitHub-hosted Ubuntu x86-64 runner, separate from regular PR CI.
-The original job used a hosted runner. GitHub documents Android hardware acceleration on hosted Linux.
-Verify the selected runner and SDK in the research job. [GitHub-hosted runners reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#supported-runners-and-hardware-resources)
-The original job enabled KVM before starting the emulator.
+The [Pixel Launcher ANR research workflow](../../.github/workflows/pixel-launcher-anr.yml) runs one headless trial per manual dispatch on GitHub-hosted Ubuntu x86-64.
+It reuses the transport workflow's host and SDK setup and the Go research Emulator launcher.
+The job records the installed tools, image revision, and AVD hardware settings.
+It checks whether the SDK lists `pixel_9` and records any fallback to the default profile.
+The research ADB server uses loopback port 5037 so Maestro can discover the dedicated emulator.
 
-The [ADB emulator research workflow](adb-transport-continuity.md#dedicated-linux-emulator-workflow) uses the original image package with the default AVD hardware profile.
-It records the installed image revision, tool builds, and AVD settings.
-Use its boot results to confirm the runner and SDK setup for a later ANR trial.
-The Maestro flow, effective UI locale, and ANR reproduction await that dedicated trial.
+The job builds the incident checkout's demo app and runs its original Unicode task once with Maestro 2.12.1.
+The job log retains the Android build fingerprint and ID, locale properties, display size and density, and effective resource configuration from `am get-config`.
+Fixed log messages identify APK installation, Maestro version verification, and AVD transport verification failures before the flow starts.
+The flow receives `E2E_LOCALE=en`. Android keeps the fresh image's default locale, which may differ from the historical locale.
+The workflow uses the runner's JDK 17 and current SDK packages. Treat image revision, Emulator build, hardware profile, and locale differences as comparison conditions.
 
-| Host | Role |
-| --- | --- |
-| GitHub-hosted Ubuntu x86-64 | First candidate for matching the original headless CI setup |
-| Dedicated Linux x86-64 host or VM with KVM | Alternative for a matching setup or a GUI trial with a desktop session |
-| Supported macOS host | Comparison when the host, image, or emulator build differs |
-| Windows Emulator | Reference only, outside v0.1.0 support |
+The workflow has a 45-minute ceiling. The Go trial stops after 25 minutes and reserves up to 40 seconds before its test deadline for cleanup.
+Setup, boot, Maestro, and ADB evidence capture also have individual time limits.
+The Go trial owns the ADB server and emulator process groups and stops them during test cleanup, including test failures.
+The shell runner bounds Maestro and each ADB capture, preserves the first Maestro exit code, and continues collecting after a flow failure.
+The GitHub Step Summary contains only a privacy-safe trial result and fixed status labels.
+GitHub-hosted runner storage is temporary. Raw captures and Maestro debug artifacts disappear when the job ends.
+If ANR appears only in CI, its details cannot be recovered from that run. Use the local procedure below to save raw evidence.
 
-Before allocating trials, verify KVM access, emulator acceleration, and availability of the exact SDK image and emulator build.
-Check which pinned upstream setup steps can be reused on a disposable runner.
-Confirm that the server endpoint, emulator ports, and AVD belong to that job alone.
-Plan how an operator can inspect fresh headless evidence and explicitly approve one action within the job.
-Set boot, trial, and job limits and estimate runner time before enabling the workflow.
-Keep raw evidence private and review sanitized copies before any artifact upload.
-Track this environment work in [#21](https://github.com/gkzz/droidctl/issues/21).
+### Local reproduction and raw evidence
 
-## Reproduction procedure for a dedicated host
+Use a dedicated Linux x86-64 host with KVM, the Android SDK image, and the pinned incident checkout.
+Install Maestro 2.12.1 and run `make build-demo-app` in that checkout before running the Go trial.
+The trial installs the prebuilt APK on its own AVD and requires a checkout without `local/android.env`.
+The local trial keeps raw ADB captures in the evidence directory and Maestro-generated debug artifacts in its separate `maestro-artifacts` subdirectory.
+Use a new evidence path under an owner-only parent directory. The test creates the evidence directory with owner-only permissions and fails if it already exists.
+It also stops its owned ADB server and emulator process groups after failures or timeouts.
+
+Run this command from the droidctl repository root with SDK tools on `PATH` and the AVD home exported.
+Replace both paths with absolute paths on the local host.
+
+```sh
+DROIDCTL_ANR_AVD=droidctl-pixel-launcher-anr \
+DROIDCTL_MAESTRO_CHECKOUT=/absolute/path/to/maestro-incident \
+DROIDCTL_ANR_EVIDENCE=/absolute/private/path/to/new-evidence \
+  mise exec -- go test ./internal/adb -run '^TestPixelLauncherANRTrial$' -count=1 -v -timeout 27m
+```
+
+No device trial has run with this workflow yet. The observed dialog XML, sanitized fixtures, and manual dismissal results remain pending.
+
+## Local reproduction procedure
 
 These steps and command examples await device validation.
 
@@ -99,9 +115,9 @@ These steps and command examples await device validation.
 4. Before installing the demo app, set `ADB_SERVER_SOCKET` and `ANDROID_EMULATOR_SERIAL` in `local/android.env` and export `ANDROID_SERIAL` with that same serial. Confirm the dedicated AVD is online and is the only target on the owned endpoint. The pinned installer uses `adb install` without `-s`, and the Maestro task omits a device selector.
    Run `make build-demo-app` and `make install-android-apps` from the incident checkout. Set `ANDROID_VERSION=17`, `E2E_LOCALE=en`, `E2E_FLOW=unicode`, and `E2E_REQUIRE_SCREENSHOT_BASELINE=true`.
    Run the first attempt once per fresh boot using `mise run maestro:test-android` directly. The historical wrapper retried once on a `deviceInfo` disconnect. If testing that branch separately, save both attempt directories and both exit codes.
-5. Limit the investigation to three fresh-boot trials. The historical 45-minute timeout covered the entire CI job. Set a separate research job budget that reserves time for evidence and cleanup, with bounded boot and flow execution.
+5. Limit the investigation to three fresh-boot trials. Use bounded boot and flow deadlines that leave time for evidence capture and process cleanup.
 6. Record per trial the tool builds, image revision and fingerprint, host and guest CPU and RAM, display, locale, Launcher package and version, AVD name, endpoint, logs, exit code, and outcome. Count a match when the first `Input/Keyboard` action fails with the visible Pixel Launcher ANR over the demo app. Record other dialogs, absent dialogs, and incomplete observations separately. Label induced cases separately.
-7. Save the first exit code, logs, and Maestro output in a private directory before retrying or attempting recovery. The pinned workflow always stops the emulator before artifact upload. Reuse its setup steps and defer shutdown until live capture, manual verification, and post-action capture finish.
+7. Save the first flow exit code and Maestro debug artifacts separately from raw ADB captures in a private directory. Preserve them before any manual inspection or recovery.
 8. On completion, timeout, or cancellation, keep complete evidence already saved and record missing captures. Close only the emulator and ADB server owned by the run, then remove its temporary resources.
 9. Keep the original captures private through review. For authorized sanitized uploads after cleanup, choose and record a retention period that covers review under the repository's retention policy.
 

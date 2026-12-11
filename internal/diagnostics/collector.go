@@ -10,6 +10,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/gkzz/droidctl/internal/pngcheck"
 )
 
 type Artifact string
@@ -76,7 +78,7 @@ type artifactSpec struct {
 var artifacts = [...]artifactSpec{
 	{name: Logcat, filename: "logcat.txt", maxBytes: 8 << 20},
 	{name: Hierarchy, filename: "hierarchy.xml", maxBytes: 4 << 20, validate: validHierarchy},
-	{name: Screenshot, filename: "screenshot.png", maxBytes: 32 << 20, validate: validPNG},
+	{name: Screenshot, filename: "screenshot.png", maxBytes: 32 << 20, validate: pngcheck.Valid},
 }
 
 // Collect publishes evidence into a new directory. The serial labels the
