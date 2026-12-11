@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -112,10 +113,13 @@ func startResearchServer(t *testing.T, socket *os.File) func() {
 
 func startResearchEmulator(t *testing.T, avd string) func() {
 	t.Helper()
-	cmd := researchemulator.EmulatorCommand("emulator", avd,
-		"-gpu", "swiftshader_indirect", "-cores", "4", "-memory", "2048")
+	cmd := researchemulator.EmulatorCommand("emulator", avd, transportBaselineOptions()...)
 	t.Logf("emulator arguments = %q", cmd.Args[1:])
 	return startResearchProcess(t, cmd)
+}
+
+func transportBaselineOptions() []string {
+	return []string{"-gpu", "swiftshader_indirect", "-cores", "4", "-memory", "2048"}
 }
 
 func startResearchProcess(t *testing.T, cmd *exec.Cmd) func() {
@@ -161,18 +165,34 @@ func startResearchProcess(t *testing.T, cmd *exec.Cmd) func() {
 	t.Cleanup(func() {
 		stop()
 		if t.Failed() {
-			// Publish fixed keywords only. Child output can contain private paths or data.
-			tail := strings.ToLower(output.tail())
-			keywords := []string{"kvm", "permission denied", "gpu", "vulkan", "swiftshader",
-				"lock", "address already in use", "segmentation fault", "panic", "fatal"}
-			keywords = slices.DeleteFunc(keywords, func(keyword string) bool {
-				return !strings.Contains(tail, keyword)
-			})
-			t.Logf("%s PID %d: %v, child output tail bytes=%d truncated=%t diagnostic keywords=%q",
-				cmd.Args[0], cmd.Process.Pid, cmd.ProcessState, output.size, output.truncated, keywords)
+			t.Logf("%s PID %d after cleanup: %v, child output tail bytes=%d truncated=%t error labels=%q",
+				cmd.Args[0], cmd.Process.Pid, cmd.ProcessState, output.size, output.truncated,
+				researchErrorLabels(output.tail()))
 		}
 	})
 	return stop
+}
+
+// Emit fixed labels only. Child output can contain private paths or data.
+func researchErrorLabels(output string) []string {
+	labels := []string{"error", "fatal", "kvm", "permission denied", "gpu", "vulkan",
+		"swiftshader", "address already in use", "segmentation fault", "panic"}
+	found := make(map[string]bool)
+	for line := range strings.Lines(output) {
+		line = strings.ToLower(strings.TrimSpace(line))
+		severity, _, _ := strings.Cut(line, " ")
+		severity = strings.TrimSuffix(severity, ":")
+		if severity != "error" && severity != "fatal" {
+			continue
+		}
+		found[severity] = true
+		for _, label := range labels[2:] {
+			if strings.Contains(line, label) {
+				found[label] = true
+			}
+		}
+	}
+	return slices.DeleteFunc(labels, func(label string) bool { return !found[label] })
 }
 
 func openResearchSocket(t *testing.T) net.Conn {
@@ -254,7 +274,8 @@ func waitForResearchDevice(t *testing.T, parent context.Context, phase string, t
 	t.Helper()
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	var previous string
+	previous := "unobserved"
+	bootProperty := "unobserved"
 	var lastError error
 	for ctx.Err() == nil {
 		rows, err := queryResearchServer(ctx, "host:devices-l")
@@ -288,13 +309,22 @@ func waitForResearchDevice(t *testing.T, parent context.Context, phase string, t
 			if err != nil {
 				lastError = err
 				t.Logf("%s: boot property unavailable: %v", phase, err)
-			} else if value == "1" {
-				return id
+			} else {
+				switch value {
+				case "1":
+					t.Logf("%s: sys.boot_completed=1 on transport_id:%d", phase, id)
+					return id
+				case "", "0":
+					bootProperty = strconv.Quote(value)
+				default:
+					bootProperty = "unexpected value"
+				}
 			}
 		}
 		time.Sleep(time.Second)
 	}
-	t.Fatalf("%s: waiting for the emulator: %v (last polling error: %v)", phase, ctx.Err(), lastError)
+	t.Fatalf("%s: waiting for the emulator: %v (last transport: %s, last sys.boot_completed: %s, last polling error: %v)",
+		phase, ctx.Err(), previous, bootProperty, lastError)
 	return 0
 }
 

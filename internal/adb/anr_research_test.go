@@ -29,11 +29,17 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Fatal("the research AVD requires Linux")
 	}
+	bootOnly := os.Getenv("DROIDCTL_ANR_BOOT_ONLY") == "true"
+	options, ok := anrBootOptions(os.Getenv("DROIDCTL_ANR_BOOT_TRIAL"))
+	if !ok {
+		t.Fatal("DROIDCTL_ANR_BOOT_TRIAL must be A, B, C, D, or E")
+	}
 	evidence := os.Getenv("DROIDCTL_ANR_EVIDENCE")
-	for _, name := range []string{"DROIDCTL_ANR_EVIDENCE", "DROIDCTL_MAESTRO_CHECKOUT"} {
-		if !filepath.IsAbs(os.Getenv(name)) {
-			t.Fatalf("%s must be an absolute path", name)
-		}
+	if !filepath.IsAbs(evidence) {
+		t.Fatal("DROIDCTL_ANR_EVIDENCE must be an absolute path")
+	}
+	if !bootOnly && !filepath.IsAbs(os.Getenv("DROIDCTL_MAESTRO_CHECKOUT")) {
+		t.Fatal("DROIDCTL_MAESTRO_CHECKOUT must be an absolute path")
 	}
 	if err := os.Mkdir(evidence, 0700); err != nil {
 		t.Fatal(err)
@@ -82,11 +88,14 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 	if _, present := researchDevice(t); present {
 		t.Fatal("expected an empty research ADB server")
 	}
-	emulator := researchemulator.EmulatorCommand("emulator", avd,
-		"-gpu", "swiftshader", "-no-metrics", "-camera-back", "emulated", "-wipe-data")
+	emulator := researchemulator.EmulatorCommand("emulator", avd, options...)
 	t.Logf("emulator arguments = %q", emulator.Args[1:])
 	startResearchProcess(t, emulator)
 	id := waitForResearchDevice(t, ctx, "ANR trial boot", 10*time.Minute, true)
+	if bootOnly {
+		t.Log("Boot-only trial reached Android boot readiness")
+		return
+	}
 
 	cmd := exec.CommandContext(ctx, "bash", "../../tests/research/pixel-launcher-anr.sh", endpoint, researchSerial)
 	cmd.Env = append(os.Environ(), "DROIDCTL_ANR_TRANSPORT_ID="+strconv.FormatUint(id, 10))
@@ -100,6 +109,23 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 		t.Log("Captured screenshot.png")
 	} else if trialErr == nil || !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("capture screenshot: %v", err)
+	}
+}
+
+func anrBootOptions(trial string) ([]string, bool) {
+	switch trial {
+	case "", "A":
+		return transportBaselineOptions(), true
+	case "B":
+		return []string{"-gpu", "swiftshader", "-cores", "4", "-memory", "2048"}, true
+	case "C":
+		return []string{"-gpu", "swiftshader", "-cores", "4", "-memory", "2048", "-wipe-data"}, true
+	case "D":
+		return []string{"-gpu", "swiftshader", "-wipe-data"}, true
+	case "E":
+		return []string{"-gpu", "swiftshader", "-wipe-data", "-no-metrics", "-camera-back", "emulated"}, true
+	default:
+		return nil, false
 	}
 }
 
