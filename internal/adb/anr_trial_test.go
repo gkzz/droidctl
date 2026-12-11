@@ -23,13 +23,18 @@ func TestANRInstallFailureDiagnostic(t *testing.T) {
 		"git": "printf '%s\\n' 2798268c9468b14be320d7a1126c7cee7eaf3bc3",
 		"adb": `if [ "$1" = devices ]; then
   printf 'List of devices attached\nemulator-5554 device transport_id:1\n'
+elif [ "${3:-}" = install ]; then
+  if [ "$#" -ne 5 ] || [ "$1" != -t ] || [ "$2" != 1 ] || [ "$4" != -r ] || [ "$5" != e2e/apps/demo_app.apk ]; then
+    exit 99
+  fi
+  printf '%s\n' "$TEST_INSTALL_OUTPUT" >&2
+  exit "$TEST_INSTALL_STATUS"
 fi`,
 		"timeout": `shift
 if [ "$1" = -k ]; then shift 2; fi
 shift
 exec "$@"`,
-		"make": `printf '%s\n' "$TEST_INSTALL_OUTPUT" >&2
-exit "$TEST_INSTALL_STATUS"`,
+		"make": "exit 2",
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0700); err != nil {
 			t.Fatal(err)
@@ -38,16 +43,26 @@ exit "$TEST_INSTALL_STATUS"`,
 	for _, tc := range []struct {
 		name, output, want string
 		status             int
-		override           bool
+		override, missing  bool
 	}{
-		{"package-manager", "adb: failed to install /private/example.apk: Failure [INSTALL_FAILED_NO_MATCHING_ABIS: private message]", "APK installation failed (make install-android-apps, exit=2, reason=INSTALL_FAILED_NO_MATCHING_ABIS).", 2, false},
-		{"unrecognized", "adb: failed to install /private/example.apk: Failure [INSTALL_FAILED_PRIVATE_MESSAGE]", "APK installation failed (make install-android-apps, exit=2, reason=unclassified).", 2, false},
-		{"offline", "adb: error: device offline", "APK installation failed (make install-android-apps, exit=2, reason=device_offline).", 2, false},
-		{"timeout", "", "APK installation failed (make install-android-apps, exit=124, reason=timeout).", 124, false},
-		{"local-override", "", "APK installation blocked by local/android.env.", 1, true},
+		{"package-manager", "adb: failed to install /private/example.apk: Failure [INSTALL_FAILED_NO_MATCHING_ABIS: private message]", "APK installation failed (adb install, exit=1, reason=INSTALL_FAILED_NO_MATCHING_ABIS).", 1, false, false},
+		{"unrecognized", "adb: failed to install /private/example.apk: Failure [INSTALL_FAILED_PRIVATE_MESSAGE]", "APK installation failed (adb install, exit=1, reason=unclassified).", 1, false, false},
+		{"offline", "adb: error: device offline", "APK installation failed (adb install, exit=1, reason=device_offline).", 1, false, false},
+		{"timeout", "", "APK installation failed (adb install, exit=124, reason=timeout).", 124, false, false},
+		{"local-override", "", "APK installation blocked by local/android.env.", 1, true, false},
+		{"missing-apk", "", "APK installation blocked: demo_app.apk is missing, empty, or unreadable.", 1, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkout, evidence := t.TempDir(), t.TempDir()
+			if !tc.missing {
+				apps := filepath.Join(checkout, "e2e", "apps")
+				if err := os.MkdirAll(apps, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(apps, "demo_app.apk"), []byte("synthetic APK"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.override {
 				if err := os.Mkdir(filepath.Join(checkout, "local"), 0700); err != nil {
 					t.Fatal(err)
@@ -73,9 +88,9 @@ exit "$TEST_INSTALL_STATUS"`,
 				t.Errorf("want safe diagnostic %q, got %q", tc.want, out)
 			}
 			raw, err := os.ReadFile(filepath.Join(evidence, "install.log"))
-			if tc.override {
+			if tc.override || tc.missing {
 				if !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("installer ran despite local override: %v", err)
+					t.Fatalf("installer ran after failed preflight: %v", err)
 				}
 			} else if err != nil || !strings.Contains(string(raw), tc.output) {
 				t.Fatalf("private install log lost the original output: %v", err)

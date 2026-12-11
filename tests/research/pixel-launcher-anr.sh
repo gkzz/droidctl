@@ -92,8 +92,13 @@ if [[ -e local/android.env || -L local/android.env ]]; then
   echo 'APK installation blocked by local/android.env.' >&2
   exit 1
 fi
+apk=e2e/apps/demo_app.apk
+if [[ ! -f "$apk" || ! -s "$apk" || ! -r "$apk" ]]; then
+  echo 'APK installation blocked: demo_app.apk is missing, empty, or unreadable.' >&2
+  exit 1
+fi
 install_log="$evidence/install.log"
-if (ulimit -f 32768 && timeout --foreground -k 5s 3m make install-android-apps) > "$install_log" 2>&1; then
+if (ulimit -f 32768 && timeout --foreground -k 5s 3m "${device[@]}" install -r "$apk") > "$install_log" 2>&1; then
   echo 'APK installation completed.'
 else
   status=$?
@@ -111,7 +116,7 @@ else
       END { print label ? label : "unclassified" }
     ' "$install_log" 2>/dev/null) || reason=unclassified
   fi
-  printf 'APK installation failed (make install-android-apps, exit=%s, reason=%s).\n' "$status" "$reason" >&2
+  printf 'APK installation failed (adb install, exit=%s, reason=%s).\n' "$status" "$reason" >&2
   exit "$status"
 fi
 version=$(timeout --foreground -k 2s 30s mise exec --locked maestro -- maestro --version 2>"$evidence/maestro-version.log") &&
