@@ -74,15 +74,20 @@ The trial saves the original `am get-config` stdout in the private `environment-
 After a failure it logs a fixed Binder label if the captured output reports a recognized error.
 If the original transport is still available, it checks the boot property, `system_server`, the activity and package services, and the Package Manager response.
 It runs one diagnostic `am get-config` recheck and captures guest memory information and up to 200 crash log entries.
-The probes have individual deadlines and output limits. Raw probe output stays in private `framework-*.log` files.
-These probes report the state after the failure and can delay the install attempt. A crash marker can come from an earlier event.
+The probes have individual deadlines and output limits. Raw output stays in private files named for the trigger, `metadata_failure` or `install_failure`.
+The metadata probes report the state after the failure and can delay the install attempt. A crash marker can come from an earlier event.
 Fixed log messages identify APK installation, Maestro version verification, and AVD transport verification failures before the flow starts.
 The trial checks that `e2e/apps/demo_app.apk` is nonempty and readable.
 It rechecks the original transport immediately before running `adb install -r` with that transport ID.
 On an APK install failure, the job logs the exit status, elapsed time, and fixed labels for observed install and Package Manager output.
+For a Package Manager exception, the job reports the header operation, the session stage shown by stack frames, and recognized exception and cause labels.
 The first error is `unclassified` when no known pattern matches. The full output stays in the private `install.log`.
-After the failure, the job probes the same transport for free space under `/data`, a Package Manager response, and the page size.
-These observations describe the guest after the attempted install. The trial returns the original install exit status.
+After an install failure, the job rechecks the transport and records the exit status and parse result of `df -k /data`.
+The free space probe falls back to filesystem block counts when `df` cannot report a value. The raw `df` output stays private.
+The job records the page size, repeats the framework probes, and reports fixed markers from the bounded system log.
+These observations describe the guest after the attempted install.
+The Package Manager probe records `responded` when `pm path android` returns a package path.
+The trial returns the original install exit status.
 The flow receives `E2E_LOCALE=en`. Android keeps the fresh image's default locale, which may differ from the historical locale.
 The workflow uses the runner's JDK 17 and current SDK packages. Treat image revision, Emulator build, hardware profile, and locale differences as comparison conditions.
 
