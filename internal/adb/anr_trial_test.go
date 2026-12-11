@@ -22,7 +22,11 @@ func TestANRSetupFailureDiagnostic(t *testing.T) {
 	for name, script := range map[string]string{
 		"git": "printf '%s\\n' 2798268c9468b14be320d7a1126c7cee7eaf3bc3",
 		"adb": `if [ "$1" = devices ]; then
-  printf 'List of devices attached\nemulator-5554 device transport_id:1\n'
+  id=1
+  if [ "$TEST_INSTALL_CASE" = metadata-transport-replaced ] && [ -f "$DROIDCTL_ANR_EVIDENCE/config-probe-ran" ]; then
+    id=2
+  fi
+  printf 'List of devices attached\nemulator-5554 device transport_id:%s\n' "$id"
 elif [ "${3:-}" = install ]; then
   if [ "$#" -ne 5 ] || [ "$1" != -t ] || [ "$2" != 1 ] || [ "$4" != -r ] || [ "$5" != e2e/apps/demo_app.apk ]; then
     exit 99
@@ -37,8 +41,14 @@ elif [ "${3:-}" = shell ]; then
     wm:density) stage=wm_density ;;
     *) stage= ;;
   esac
+  if [ "$stage" = am_get_config ] &&
+    { [ "$TEST_INSTALL_CASE" = metadata-am_get_config ] || [ "$TEST_INSTALL_CASE" = metadata-transport-replaced ]; }; then
+    : > "$DROIDCTL_ANR_EVIDENCE/config-probe-ran"
+    printf 'config: private partial output\n'
+    printf 'private metadata error\n' >&2
+    exit 224
+  fi
   if [ -n "$stage" ] && [ "$TEST_INSTALL_CASE" = "metadata-$stage" ]; then
-    printf 'private metadata output\n'
     printf 'private metadata error\n' >&2
     exit "$TEST_INSTALL_STATUS"
   fi
@@ -79,7 +89,8 @@ exec "$@"`,
 		{"timeout", "", "APK installation failed (adb install, exit=124, reason=timeout).", "mode=unknown pm_response=unobserved pm_code=unknown log_state=empty", 124, false, false},
 		{"local-override", "", "APK installation blocked by local/android.env.", "", 1, true, false},
 		{"missing-apk", "", "APK installation blocked: demo_app.apk is missing, empty, or unreadable.", "", 1, false, true},
-		{"metadata-am_get_config", "", "Android metadata probe failed (probe=am_get_config, exit=224).", "", 224, false, false},
+		{"metadata-am_get_config", "synthetic install error", "Android metadata probe failed (probe=am_get_config, exit=224).", "mode=unknown pm_response=unobserved pm_code=unknown log_state=nonempty", 1, false, false},
+		{"metadata-transport-replaced", "", "Dedicated AVD transport verification failed before installation.", "", 1, false, false},
 		{"metadata-getprop_persist.sys.locale", "", "Android metadata probe failed (probe=getprop_persist.sys.locale, exit=73).", "", 73, false, false},
 		{"metadata-wm_size", "", "Android metadata probe failed (probe=wm_size, exit=124).", "", 124, false, false},
 		{"metadata-wm_density", "", "Android metadata probe failed (probe=wm_density, exit=42).", "", 42, false, false},
@@ -121,7 +132,7 @@ exec "$@"`,
 			}
 			raw, err := os.ReadFile(filepath.Join(evidence, "install.log"))
 			metadataFailure := strings.HasPrefix(tc.name, "metadata-")
-			if tc.override || tc.missing || metadataFailure {
+			if tc.override || tc.missing || (metadataFailure && tc.name != "metadata-am_get_config") {
 				if !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("installer ran after failed preflight: %v", err)
 				}
@@ -132,6 +143,11 @@ exec "$@"`,
 				raw, err = os.ReadFile(filepath.Join(evidence, "environment-errors.log"))
 				if err != nil || !strings.Contains(string(raw), "private metadata error") {
 					t.Fatalf("private metadata log lost the original stderr: %v", err)
+				}
+			}
+			if tc.name == "metadata-am_get_config" || tc.name == "metadata-transport-replaced" {
+				if !strings.Contains(string(out), "Effective Android resource configuration: unavailable") {
+					t.Errorf("want unavailable resource configuration, got %q", out)
 				}
 			}
 			if tc.evidence != "" {

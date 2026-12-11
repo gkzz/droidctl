@@ -82,7 +82,9 @@ read_android_metadata() {
   fi
 }
 
-configuration=$(read_android_metadata am_get_config am get-config | sed -n '/^config: /p')
+if ! configuration=$(read_android_metadata am_get_config am get-config | sed -n '/^config: /p'); then
+  configuration=unavailable
+fi
 {
   date -u +%FT%TZ
   for property in ro.build.fingerprint ro.build.id ro.product.locale persist.sys.locale; do
@@ -110,6 +112,7 @@ if [[ ! -f "$apk" || ! -s "$apk" || ! -r "$apk" ]]; then
   echo 'APK installation blocked: demo_app.apk is missing, empty, or unreadable.' >&2
   exit 1
 fi
+target 2>/dev/null || { echo 'Dedicated AVD transport verification failed before installation.' >&2; exit 1; }
 install_log="$evidence/install.log"
 install_started=${EPOCHREALTIME/./}
 if (ulimit -f 32768 && timeout --foreground -k 5s 3m "${device[@]}" install -r "$apk") > "$install_log" 2>&1; then
