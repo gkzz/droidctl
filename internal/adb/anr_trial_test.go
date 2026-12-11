@@ -14,6 +14,76 @@ import (
 	"time"
 )
 
+func TestANRInstallFailureDiagnostic(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the ANR research trial requires Linux")
+	}
+	bin := t.TempDir()
+	for name, script := range map[string]string{
+		"git": "printf '%s\\n' 2798268c9468b14be320d7a1126c7cee7eaf3bc3",
+		"adb": `if [ "$1" = devices ]; then
+  printf 'List of devices attached\nemulator-5554 device transport_id:1\n'
+fi`,
+		"timeout": `shift
+if [ "$1" = -k ]; then shift 2; fi
+shift
+exec "$@"`,
+		"make": `printf '%s\n' "$TEST_INSTALL_OUTPUT" >&2
+exit "$TEST_INSTALL_STATUS"`,
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, output, want string
+		status             int
+		override           bool
+	}{
+		{"package-manager", "adb: failed to install /private/example.apk: Failure [INSTALL_FAILED_NO_MATCHING_ABIS: private message]", "APK installation failed (make install-android-apps, exit=2, reason=INSTALL_FAILED_NO_MATCHING_ABIS).", 2, false},
+		{"unrecognized", "adb: failed to install /private/example.apk: Failure [INSTALL_FAILED_PRIVATE_MESSAGE]", "APK installation failed (make install-android-apps, exit=2, reason=unclassified).", 2, false},
+		{"offline", "adb: error: device offline", "APK installation failed (make install-android-apps, exit=2, reason=device_offline).", 2, false},
+		{"timeout", "", "APK installation failed (make install-android-apps, exit=124, reason=timeout).", 124, false},
+		{"local-override", "", "APK installation blocked by local/android.env.", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkout, evidence := t.TempDir(), t.TempDir()
+			if tc.override {
+				if err := os.Mkdir(filepath.Join(checkout, "local"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(checkout, "local/android.env"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "bash", "../../tests/research/pixel-launcher-anr.sh", "127.0.0.1:5037", "emulator-5554")
+			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"),
+				"ADB_SERVER_SOCKET=tcp:127.0.0.1:5037", "ANDROID_SERIAL=emulator-5554",
+				"DROIDCTL_ANR_TRANSPORT_ID=1", "DROIDCTL_ANR_EVIDENCE="+evidence,
+				"DROIDCTL_MAESTRO_CHECKOUT="+checkout, "TEST_INSTALL_OUTPUT="+tc.output,
+				"TEST_INSTALL_STATUS="+strconv.Itoa(tc.status))
+			out, err := cmd.CombinedOutput()
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) || exitErr.ExitCode() != tc.status {
+				t.Fatalf("want exit code %d, got %v, output %q", tc.status, err, out)
+			}
+			if !strings.Contains(string(out), tc.want) || strings.Contains(strings.ToLower(string(out)), "private") {
+				t.Errorf("want safe diagnostic %q, got %q", tc.want, out)
+			}
+			raw, err := os.ReadFile(filepath.Join(evidence, "install.log"))
+			if tc.override {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("installer ran despite local override: %v", err)
+				}
+			} else if err != nil || !strings.Contains(string(raw), tc.output) {
+				t.Fatalf("private install log lost the original output: %v", err)
+			}
+		})
+	}
+}
+
 func TestANRTrialSummary(t *testing.T) {
 	dir := t.TempDir()
 	files := map[string]string{

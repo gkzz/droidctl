@@ -67,6 +67,8 @@ The research ADB server uses loopback port 5037 so Maestro can discover the dedi
 The job builds the incident checkout's demo app and runs its original Unicode task once with Maestro 2.12.1.
 The job log retains the Android build fingerprint and ID, locale properties, display size and density, and effective resource configuration from `am get-config`.
 Fixed log messages identify APK installation, Maestro version verification, and AVD transport verification failures before the flow starts.
+On an APK install failure, the job logs the install command's exit status and a fixed reason when it recognizes the error.
+The reason is `unclassified` when no known code matches. The full output stays in the private `install.log`.
 The flow receives `E2E_LOCALE=en`. Android keeps the fresh image's default locale, which may differ from the historical locale.
 The workflow uses the runner's JDK 17 and current SDK packages. Treat image revision, Emulator build, hardware profile, and locale differences as comparison conditions.
 

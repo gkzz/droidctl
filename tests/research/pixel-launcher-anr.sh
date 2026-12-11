@@ -88,12 +88,32 @@ export MISE_CONFIG_FILE="$checkout/.config/mise/config.toml"
 export ANDROID_VERSION=17 E2E_LOCALE=en E2E_FLOW=unicode E2E_REQUIRE_SCREENSHOT_BASELINE=true
 export MAESTRO_HOST=127.0.0.1
 unset E2E_SCREENSHOT_BASELINE
-[[ ! -e local/android.env ]] &&
-  (ulimit -f 32768 && timeout --foreground -k 5s 3m make install-android-apps) > "$evidence/install.log" 2>&1 || {
-    status=$?
-    echo 'APK installation failed.' >&2
-    exit "$status"
-  }
+if [[ -e local/android.env || -L local/android.env ]]; then
+  echo 'APK installation blocked by local/android.env.' >&2
+  exit 1
+fi
+install_log="$evidence/install.log"
+if (ulimit -f 32768 && timeout --foreground -k 5s 3m make install-android-apps) > "$install_log" 2>&1; then
+  echo 'APK installation completed.'
+else
+  status=$?
+  reason=unclassified
+  if (( status == 124 )); then
+    reason=timeout
+  elif [[ -r "$install_log" ]]; then
+    # Emit fixed labels. Package manager messages can contain paths and package data.
+    reason=$(LC_ALL=C awk '
+      /^adb: / && match($0, /Failure \[(INSTALL_FAILED_INSUFFICIENT_STORAGE|INSTALL_FAILED_INVALID_APK|INSTALL_FAILED_NO_MATCHING_ABIS|INSTALL_FAILED_OLDER_SDK|INSTALL_FAILED_UPDATE_INCOMPATIBLE|INSTALL_FAILED_USER_RESTRICTED|INSTALL_FAILED_VERSION_DOWNGRADE|INSTALL_PARSE_FAILED_NO_CERTIFICATES)[:\]]/) {
+        label = substr($0, RSTART + length("Failure ["), RLENGTH - length("Failure [") - 1)
+        exit
+      }
+      /^adb: (error: )?device offline$/ { label = "device_offline"; exit }
+      END { print label ? label : "unclassified" }
+    ' "$install_log" 2>/dev/null) || reason=unclassified
+  fi
+  printf 'APK installation failed (make install-android-apps, exit=%s, reason=%s).\n' "$status" "$reason" >&2
+  exit "$status"
+fi
 version=$(timeout --foreground -k 2s 30s mise exec --locked maestro -- maestro --version 2>"$evidence/maestro-version.log") &&
   [[ "$version" =~ (^|[[:space:]])2\.12\.1($|[[:space:]]) ]] || {
     status=$?
