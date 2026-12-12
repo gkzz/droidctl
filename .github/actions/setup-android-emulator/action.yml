@@ -72,4 +72,5 @@ runs:
         if [[ -n "$PROFILE" ]]; then
           grep -Fxq "hw.device.name=$PROFILE" "$config"
         fi
+        printf 'Effective AVD profile: %s\n' "${PROFILE:-sdk-default}"
         sed -nE '/^hw[.](device[.]name|cpu[.]arch|cpu[.]ncore|ramSize|lcd[.](width|height|density))=[a-zA-Z0-9_. -]+$/p' "$config"

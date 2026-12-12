@@ -85,20 +85,22 @@ func verifyFrameworkTransport(parent context.Context, id uint64) error {
 }
 
 type frameworkProbeEvidence struct {
-	Attempt   int    `json:"attempt"`
-	Probe     string `json:"probe"`
-	Status    string `json:"status"`
-	Exit      int    `json:"exit"`
-	Stdout    string `json:"stdout"`
-	Stderr    string `json:"stderr"`
-	Truncated bool   `json:"truncated"`
-	Error     string `json:"error,omitempty"`
+	Attempt    int       `json:"attempt"`
+	Probe      string    `json:"probe"`
+	Status     string    `json:"status"`
+	Exit       int       `json:"exit"`
+	Stdout     string    `json:"stdout"`
+	Stderr     string    `json:"stderr"`
+	Truncated  bool      `json:"truncated"`
+	Error      string    `json:"error,omitempty"`
+	ObservedAt time.Time `json:"observed_at_utc"`
 }
 
 type frameworkSample struct {
-	pid      string
-	healthy  bool
-	pmStatus string
+	pid           string
+	healthy       bool
+	pmStatus      string
+	pidObservedAt time.Time
 }
 
 func sampleFramework(ctx context.Context, id uint64, attempt int, evidence *json.Encoder) (frameworkSample, error) {
@@ -120,6 +122,7 @@ func sampleFramework(ctx context.Context, id uint64, attempt int, evidence *json
 		}
 		observation := runFrameworkProbe(ctx, id, probe.args)
 		observation.Attempt, observation.Probe = attempt, probe.name
+		observation.ObservedAt = time.Now().UTC()
 		if observation.Status == "ok" && !probe.valid(strings.TrimSpace(observation.Stdout)) {
 			observation.Status = "invalid_output"
 		}
@@ -137,6 +140,7 @@ func sampleFramework(ctx context.Context, id uint64, attempt int, evidence *json
 			sample.healthy = false
 		} else if probe.name == "pidof" {
 			sample.pid = strings.TrimSpace(observation.Stdout)
+			sample.pidObservedAt = observation.ObservedAt
 		}
 	}
 	return sample, nil
@@ -175,11 +179,12 @@ func (c frameworkObservationCounts) logLine() string {
 }
 
 type anrFrameworkMonitor struct {
-	emulator  *os.Process
-	transport uint64
-	evidence  string
-	bootReady time.Time
-	counts    frameworkObservationCounts
+	emulator       *os.Process
+	transport      uint64
+	evidence       string
+	bootReady      time.Time
+	counts         frameworkObservationCounts
+	snapshotRecent func(string) error
 }
 
 func (m *anrFrameworkMonitor) wait(parent context.Context) (frameworkReadiness, error) {
@@ -242,28 +247,51 @@ func (m *anrFrameworkMonitor) sample(ctx context.Context, kind string, attempt i
 		return frameworkSample{}, err
 	}
 	phase := fmt.Sprintf("%s-%d", kind, attempt)
-	elapsed := time.Since(m.bootReady).Milliseconds()
+	started := time.Now()
 	memoryDone := make(chan struct{})
 	go func() {
 		defer close(memoryDone)
 		m.capture(ctx, phase, "sample")
 	}()
 	sample, err := sampleFramework(ctx, m.transport, attempt, encoder)
+	pidObservedAt := "unavailable"
+	if !sample.pidObservedAt.IsZero() {
+		pidObservedAt = sample.pidObservedAt.Format(time.RFC3339Nano)
+	}
 	previousPID := m.counts.lastPID
 	changed := m.counts.record(sample)
 	if err == nil && (sample.healthy || changed) {
 		err = verifyFrameworkTransport(ctx, m.transport)
 	}
-	fmt.Printf("Framework sample: phase=%s after_boot_ms=%d system_server_pid=%s pm=%s\n",
-		phase, elapsed, availablePID(sample.pid), sample.pmStatus)
+	fmt.Printf("Framework sample: phase=%s after_boot_ms=%d system_server_pid=%s pm=%s pid_observed_at_utc=%s\n",
+		phase, started.Sub(m.bootReady).Milliseconds(), availablePID(sample.pid), sample.pmStatus, pidObservedAt)
 	if changed {
-		fmt.Printf("Framework PID change: phase=%s previous_pid=%s pid=%s\n", phase, previousPID, sample.pid)
-		if err == nil {
-			m.capture(ctx, phase+"-pid-change", "restart")
+		fmt.Printf("Framework PID change: phase=%s previous_pid=%s pid=%s observed_at_utc=%s\n", phase, previousPID, sample.pid, pidObservedAt)
+		restartPhase := phase + "-pid-change"
+		files := anrWatchdogSnapshot(m.evidence, restartPhase)
+		if path := m.capturePIDContext(restartPhase, "at-detection"); path != "" {
+			files = append(files, path)
 		}
+		if err == nil {
+			m.capture(ctx, restartPhase, "restart")
+		}
+		if path := m.capturePIDContext(restartPhase, "after-diagnostics"); path != "" {
+			files = append(files, path)
+		}
+		fmt.Println(classifyANRWatchdog(ctx, restartPhase, files...))
 	}
 	<-memoryDone
 	return sample, err
+}
+
+func (m *anrFrameworkMonitor) capturePIDContext(phase, timing string) string {
+	path := filepath.Join(m.evidence, "framework-"+phase+"-"+timing+".log")
+	status := "captured"
+	if m.snapshotRecent == nil || m.snapshotRecent(path) != nil {
+		status, path = "unavailable", ""
+	}
+	fmt.Printf("Framework PID context: phase=%s timing=%s status=%s\n", phase, timing, status)
+	return path
 }
 
 func availablePID(pid string) string {
@@ -290,9 +318,6 @@ func (m *anrFrameworkMonitor) capture(ctx context.Context, phase, mode string) {
 	}
 	if err := cmd.Run(); err != nil {
 		fmt.Printf("Framework diagnostics: phase=%s mode=%s status=unavailable\n", phase, mode)
-	}
-	if mode == "restart" {
-		fmt.Println(classifyANRWatchdog(ctx, phase, anrWatchdogSnapshot(m.evidence, phase)...))
 	}
 }
 

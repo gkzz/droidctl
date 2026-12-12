@@ -17,13 +17,13 @@ for file in "$@"; do
 done
 
 if (("${#readable_files[@]}" == 0)); then
-  printf 'Watchdog evidence: phase=%s source=unavailable watchdog=unavailable pre_timeout=unavailable full_timeout=unavailable killing_system_process=unavailable blocked_handler=unavailable blocked_monitor=unavailable handler_category=unavailable monitor_category=unavailable monitor_service=unavailable system_server_death=unavailable zygote_restart=unavailable fatal_java=unavailable fatal_native=unavailable causation=unconfirmed\n' "$phase"
+  printf 'Watchdog evidence: phase=%s source=unavailable watchdog=unavailable pre_timeout=unavailable full_timeout=unavailable killing_system_process=unavailable blocked_handler=unavailable blocked_monitor=unavailable handler_category=unavailable monitor_category=unavailable monitor_service=unavailable am_proc_died=unavailable am_crash=unavailable am_anr=unavailable event_system_server_death=unavailable event_system_server_pid=unavailable event_system_server_time_utc=unavailable log_system_server_pid=unavailable log_system_server_time_utc=unavailable system_server_death=unavailable zygote_restart=unavailable fatal_java=unavailable fatal_native=unavailable causation=unconfirmed\n' "$phase"
   exit 0
 fi
 
 for file in "${readable_files[@]}"; do
   [[ -f "$file" && -r "$file" ]] || continue
-  head -c 4194304 -- "$file" || true
+  head -c 8388608 -- "$file" || true
   printf '\n'
 done | LC_ALL=C awk -v phase="$phase" '
   {
@@ -67,7 +67,29 @@ done | LC_ALL=C awk -v phase="$phase" '
       else if (line ~ /binderthreadmonitor/) monitor_binder = 1
     }
     if (line ~ /system server process [0-9]+ has died|system_server[^[:alnum:]]*.{0,60}(died|has died|death)/) server_death = 1
-    if (line ~ /zygote[^[:alnum:]]*.{0,60}(restart|restarting|restarted|died|has died)/) zygote_restart = 1
+    if (line ~ /am_proc_died/) proc_died = 1
+    if (line ~ /am_crash/) app_crash = 1
+    if (line ~ /am_anr/) app_anr = 1
+    if (match(line, /am_proc_died[[:space:]]*:[[:space:]]*\[[0-9]+,[1-9][0-9]{0,9},system_server([,\]])/)) {
+      event_server_death = 1
+      event_fields = substr(line, RSTART, RLENGTH)
+      sub(/^.*\[/, "", event_fields)
+      split(event_fields, fields, ",")
+      captured_at = timestamp()
+      if (event_server_pid == "" || (captured_at != "" && captured_at >= event_server_time)) {
+        event_server_pid = fields[2]
+        event_server_time = captured_at
+      }
+    }
+    if (match(line, /system server process [1-9][0-9]{0,9} has died/)) {
+      split(substr(line, RSTART, RLENGTH), fields, " ")
+      captured_at = timestamp()
+      if (log_server_pid == "" || (captured_at != "" && captured_at >= log_server_time)) {
+        log_server_pid = fields[4]
+        log_server_time = captured_at
+      }
+    }
+    if (line ~ /restart(ing|ed)?[[:space:]]+(service[[:space:]]+)?["\047]?zygote|zygote[^[:alnum:]]*.{0,60}restart(ing|ed)?/) zygote_restart = 1
     if (line ~ /system_server_crash|fatal exception in system process|fatal exception[^[:alnum:]]*.{0,60}system_server/) fatal_java = 1
     if (line ~ /system_server_native_crash|fatal signal [0-9]+.*system_server|system_server.*fatal signal [0-9]+/) fatal_native = 1
     if (!NF) native_header = 0
@@ -79,6 +101,11 @@ done | LC_ALL=C awk -v phase="$phase" '
       if (native_header && NR - native_header <= 8 && $3 == native_pid && line ~ /:[[:space:]]+signal [0-9]+ \(sig/) fatal_native = 1
     }
   }
+  function timestamp() {
+    if ($1 ~ /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/ && $2 ~ /^[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3,9}$/) return $1 "T" $2 "Z"
+    return ""
+  }
+  function available(text) { return text == "" ? "unavailable" : text }
   function present(value) { return value ? "present" : "unobserved" }
   function category(value, names) {
     names = ""
@@ -125,10 +152,12 @@ done | LC_ALL=C awk -v phase="$phase" '
     return names
   }
   END {
-    printf "Watchdog evidence: phase=%s source=observed watchdog=%s pre_timeout=%s full_timeout=%s killing_system_process=%s blocked_handler=%s blocked_monitor=%s handler_category=%s monitor_category=%s monitor_service=%s system_server_death=%s zygote_restart=%s fatal_java=%s fatal_native=%s causation=unconfirmed\n",
+    printf "Watchdog evidence: phase=%s source=observed watchdog=%s pre_timeout=%s full_timeout=%s killing_system_process=%s blocked_handler=%s blocked_monitor=%s handler_category=%s monitor_category=%s monitor_service=%s am_proc_died=%s am_crash=%s am_anr=%s event_system_server_death=%s event_system_server_pid=%s event_system_server_time_utc=%s log_system_server_pid=%s log_system_server_time_utc=%s system_server_death=%s zygote_restart=%s fatal_java=%s fatal_native=%s causation=unconfirmed\n",
       phase, present(watchdog), present(pre), present(full), present(killing),
       present(handler), present(monitor), category("handler"), category("monitor"),
-      component("monitor"), present(server_death), present(zygote_restart),
-      present(fatal_java), present(fatal_native)
+      component("monitor"), present(proc_died), present(app_crash), present(app_anr),
+      present(event_server_death), available(event_server_pid), available(event_server_time),
+      available(log_server_pid), available(log_server_time),
+      present(server_death), present(zygote_restart), present(fatal_java), present(fatal_native)
   }
 '

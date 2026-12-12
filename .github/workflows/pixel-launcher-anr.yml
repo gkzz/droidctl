@@ -3,6 +3,30 @@ name: Pixel Launcher ANR research
 on:
   workflow_dispatch:
     inputs:
+      system_image:
+        description: Android x86_64 Google APIs system image
+        type: choice
+        default: android-17-16k
+        options:
+          - android-17-16k
+          - android-17-4k
+          - android-16-16k
+          - android-16-4k
+      research_backend:
+        description: Trial runner (adb-cli requires the APK-free control settings)
+        type: choice
+        default: go
+        options:
+          - go
+          - adb-cli
+      avd_profile:
+        description: Hardware profile (pixel_9 requires that the SDK provide it)
+        type: choice
+        default: pixel_9-or-default
+        options:
+          - pixel_9-or-default
+          - pixel_9
+          - sdk-default
       boot_only:
         description: Check emulator readiness without building the app or running Maestro
         type: boolean
@@ -17,6 +41,14 @@ on:
           - C
           - D
           - E
+      delay_adb:
+        description: Request -delay-adb during emulator startup
+        type: boolean
+        default: false
+      boot_animation:
+        description: Omit -no-boot-anim during emulator startup
+        type: boolean
+        default: false
       framework_readiness:
         description: Wait for three consecutive healthy Android framework samples
         type: boolean
@@ -30,9 +62,9 @@ on:
         type: boolean
         default: false
       memory_mb:
-        description: Emulator RAM in MB (default uses the boot trial setting)
+        description: Emulator RAM in MB (the default option uses the boot trial setting)
         type: choice
-        default: "default"
+        default: "4096"
         options:
           - "default"
           - "2048"
@@ -53,9 +85,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 49
     env:
-      IMAGE: system-images;android-37.0;google_apis_ps16k;x86_64
+      DROIDCTL_ANR_RESEARCH_BACKEND: ${{ inputs.research_backend }}
       DROIDCTL_ANR_AVD: droidctl-pixel-launcher-anr
       DROIDCTL_ANR_BOOT_ONLY: ${{ inputs.boot_only }}
+      DROIDCTL_ANR_DELAY_ADB: ${{ inputs.delay_adb }}
+      DROIDCTL_ANR_BOOT_ANIMATION: ${{ inputs.boot_animation }}
       DROIDCTL_ANR_BOOT_TRIAL: ${{ inputs.boot_trial }}
       DROIDCTL_ANR_FRAMEWORK_READINESS: ${{ inputs.framework_readiness }}
       DROIDCTL_ANR_REBOOT_AFTER_BOOT: ${{ inputs.reboot_after_boot }}
@@ -72,13 +106,49 @@ jobs:
           ref: 2798268c9468b14be320d7a1126c7cee7eaf3bc3
           path: maestro-incident
           persist-credentials: false
-      - name: Prepare evidence directory
+      - name: Select the experiment and prepare its evidence directory
+        env:
+          SYSTEM_IMAGE: ${{ inputs.system_image }}
+          AVD_PROFILE: ${{ inputs.avd_profile }}
+          DATA_PARTITION_MB: ${{ inputs.data_partition_mb }}
         run: |
           set -euo pipefail
           if [[ "$DROIDCTL_ANR_OBSERVE_FRAMEWORK" == true && "$DROIDCTL_ANR_BOOT_ONLY" != true ]]; then
             echo 'observe_framework requires boot_only.' >&2
             exit 1
           fi
+          if [[ "$DROIDCTL_ANR_RESEARCH_BACKEND" == adb-cli ]] &&
+            [[ "$DROIDCTL_ANR_BOOT_ONLY" != true || "$DROIDCTL_ANR_OBSERVE_FRAMEWORK" != true ||
+              "$DROIDCTL_ANR_REBOOT_AFTER_BOOT" != false || "$DROIDCTL_ANR_BOOT_TRIAL" != B ||
+              "$DROIDCTL_ANR_MEMORY_MB" != 4096 || "$DATA_PARTITION_MB" != 8192 ]]; then
+            echo 'adb-cli requires boot_only and observe_framework, reboot disabled, trial B, 4096 MB RAM, and an 8192 MB data partition.' >&2
+            exit 1
+          fi
+          case "$SYSTEM_IMAGE" in
+            android-17-16k|android-17-4k) platform=android-37.0; android_version=17 ;;
+            android-16-16k|android-16-4k) platform=android-36; android_version=16 ;;
+            *) echo 'Invalid system image comparison condition.' >&2; exit 1 ;;
+          esac
+          case "$SYSTEM_IMAGE" in
+            *-16k) tag=google_apis_ps16k; expected_page_size=16384 ;;
+            *-4k) tag=google_apis; expected_page_size=4096 ;;
+          esac
+          case "$AVD_PROFILE" in
+            pixel_9-or-default) profile=pixel_9; allow_default=true ;;
+            pixel_9) profile=pixel_9; allow_default=false ;;
+            sdk-default) profile=; allow_default=false ;;
+            *) echo 'Invalid AVD profile comparison condition.' >&2; exit 1 ;;
+          esac
+          image="system-images;$platform;$tag;x86_64"
+          {
+            printf 'IMAGE=%s\n' "$image"
+            printf 'DROIDCTL_ANR_ANDROID_VERSION=%s\n' "$android_version"
+            printf 'DROIDCTL_ANR_EXPECTED_PAGE_SIZE=%s\n' "$expected_page_size"
+            printf 'DROIDCTL_ANR_AVD_PROFILE=%s\n' "$profile"
+            printf 'DROIDCTL_ANR_ALLOW_DEFAULT_PROFILE=%s\n' "$allow_default"
+          } >> "$GITHUB_ENV"
+          printf 'Research environment: backend=%s image=%s expected_page_size=%s avd_profile=%s\n' \
+            "$DROIDCTL_ANR_RESEARCH_BACKEND" "$image" "$expected_page_size" "$AVD_PROFILE"
           mkdir -m 700 -p "$RUNNER_TEMP/pixel-launcher-anr"
           evidence="$RUNNER_TEMP/pixel-launcher-anr/run-$GITHUB_RUN_ID-attempt-$GITHUB_RUN_ATTEMPT"
           [[ ! -e "$evidence" && ! -L "$evidence" ]] || {
@@ -88,7 +158,9 @@ jobs:
           printf 'DROIDCTL_ANR_EVIDENCE=%s\n' "$evidence" >> "$GITHUB_ENV"
           printf 'CI evidence will use temporary runner storage.\n'
       - uses: ./.github/actions/setup-mise
+        if: ${{ inputs.research_backend == 'go' }}
       - name: Install Go
+        if: ${{ inputs.research_backend == 'go' }}
         run: mise install --locked go
       - uses: ./.github/actions/setup-emulator-host
       - uses: ./.github/actions/setup-android-emulator
@@ -96,9 +168,18 @@ jobs:
           image: ${{ env.IMAGE }}
           avd-name: ${{ env.DROIDCTL_ANR_AVD }}
           android-user-home: ${{ runner.temp }}/android-anr-${{ github.run_id }}-${{ github.run_attempt }}
-          profile: pixel_9
-          allow-default-profile: "true"
+          profile: ${{ env.DROIDCTL_ANR_AVD_PROFILE }}
+          allow-default-profile: ${{ env.DROIDCTL_ANR_ALLOW_DEFAULT_PROFILE }}
           install-sdk: "true"
+      - name: Record selected SDK packages
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list_installed |
+            awk -F '[[:space:]]*[|][[:space:]]*' -v image="$IMAGE" '
+              { sub(/^[[:space:]]+/, "", $1) }
+              ($1 == image || $1 == "emulator" || $1 == "platform-tools") &&
+                $2 ~ /^[0-9]+([.][0-9]+)*$/ { printf "SDK installed: package=%s revision=%s\n", $1, $2 }
+            '
       - name: Configure the dedicated AVD data partition
         env:
           DATA_PARTITION_MB: ${{ inputs.data_partition_mb }}
@@ -153,6 +234,12 @@ jobs:
           mise install --locked maestro
           bash setup/flutter-install.sh
           make build-demo-app
+      - name: Fingerprint the APK
+        if: ${{ !inputs.boot_only }}
+        working-directory: maestro-incident
+        run: |
+          digest=$(sha256sum e2e/apps/demo_app.apk)
+          printf 'APK SHA-256: %s\n' "${digest%% *}"
       - name: Inspect APK alignment
         if: ${{ !inputs.boot_only }}
         continue-on-error: true
@@ -204,12 +291,23 @@ jobs:
           else
             printf 'x86_64 native library alignment: unavailable\n'
           fi
+      - name: Check emulator startup options
+        run: |
+          set -euo pipefail
+          echo "delay_adb=$DROIDCTL_ANR_DELAY_ADB boot_animation=$DROIDCTL_ANR_BOOT_ANIMATION"
+          if [[ "$DROIDCTL_ANR_DELAY_ADB" == true ]]; then
+            timeout 15s "$ANDROID_HOME/emulator/emulator" -help-all 2>&1 |
+              grep -E '^[[:space:]]*-delay-adb([[:space:]]|$)'
+          fi
       - name: Record host capacity before boot
         run: |
+          printf 'Runner OS: %s\n' "${RUNNER_OS:-unavailable}"
+          printf 'Runner image: %s (%s)\n' "${ImageOS:-unavailable}" "${ImageVersion:-unavailable}"
           awk '/^MemAvailable:/ { printf "Host available memory: %s KiB\n", $2 }' /proc/meminfo
           printf 'Available disk space on AVD filesystem (KiB): '
           df -k --output=avail "$ANDROID_AVD_HOME" | awk 'NR == 2 { print $1 }'
       - name: Run the emulator boot and optional Unicode trial
+        if: ${{ inputs.research_backend == 'go' }}
         env:
           DROIDCTL_MAESTRO_CHECKOUT: ${{ github.workspace }}/maestro-incident
         run: |
@@ -233,6 +331,10 @@ jobs:
             fi
           fi
           exit "$status"
+      - name: Run the independent Emulator and ADB observation
+        if: ${{ inputs.research_backend == 'adb-cli' }}
+        timeout-minutes: 14
+        run: bash tests/research/pixel-launcher-framework-control.sh
       - name: Publish privacy-safe trial summary
         if: always()
         run: |
