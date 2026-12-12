@@ -71,7 +71,7 @@ func TestANRWatchdogEvidenceDistinguishesMissingFromUnobserved(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, want string
 	}{
-		{"readable without markers", empty, "source=observed watchdog=unobserved"},
+		{"empty log", empty, "source=unavailable watchdog=unavailable"},
 		{"unreadable", filepath.Join(dir, "missing.log"), "source=unavailable watchdog=unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,7 +119,7 @@ func TestANRWatchdogEvidenceSeparatesEventAndMonitorCategories(t *testing.T) {
 	}
 	output := researchanr.ClassifyWatchdog("events", log)
 	for _, want := range []string{
-		"full_timeout=present killing_system_process=unobserved",
+		"full_timeout=unobserved killing_system_process=unobserved",
 		"monitor_category=foreground_thread monitor_service=display_manager",
 		"am_proc_died=unobserved am_crash=unobserved am_anr=unobserved",
 		"fatal_native=present",
@@ -156,5 +156,19 @@ I/Zygote: System server process 42 has died
 		if strings.Contains(output, private) {
 			t.Errorf("private event payload escaped into classification: %q", output)
 		}
+	}
+}
+
+func TestANRWatchdogTruncationIsMarkedPartial(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "truncated.log")
+	if err := os.WriteFile(log, append([]byte("I/Watchdog: routine\n"), bytes.Repeat([]byte("x"), 8<<20)...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	output := researchanr.ClassifyWatchdog("truncated", log)
+	if !strings.Contains(output, "source=partial") {
+		t.Fatalf("truncated source was not marked partial: %s", output)
+	}
+	if strings.Contains(output, "full_timeout=present") {
+		t.Fatalf("truncation promoted ordinary tag: %s", output)
 	}
 }

@@ -26,6 +26,17 @@ func TestClassifyWatchdogLimitsFilesAndSummarizesLatestEvent(t *testing.T) {
 	}
 }
 
+func TestClassifyWatchdogIgnoresOrdinaryWatchdogTagForFullTimeout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "routine.log")
+	writeWatchdogFixture(t, path, "12-12 02:21:12.175 2050 3991 I watchdog: routine service check\n")
+	got := ClassifyWatchdog("routine", path)
+	for _, want := range []string{"watchdog=present", "full_timeout=unobserved"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("summary missing %q: %s", want, got)
+		}
+	}
+}
+
 func TestClassifyWatchdogDoesNotExposeInvalidPhaseOrLogPayload(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "private.log")
 	writeWatchdogFixture(t, path, "W/Watchdog: Blocked in handler on unknown private thread\n")

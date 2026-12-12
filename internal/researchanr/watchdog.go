@@ -27,13 +27,13 @@ var (
 	fatalNativePattern       = regexp.MustCompile(`system_server_native_crash|fatal signal [0-9]+.*system_server|system_server.*fatal signal [0-9]+`)
 	datePattern              = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 	timePattern              = regexp.MustCompile(`^[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3,9}$`)
-	mainWatchdogPattern      = regexp.MustCompile(`^[0-9-]+ [0-9:.]+\s+[0-9]+\s+[0-9]+\s+[A-Z]\s+watchdog\s*:`)
 	nativeSystemServerHeader = regexp.MustCompile(`>>> system_server <<<$`)
 	nativeSignalPattern      = regexp.MustCompile(`:\s+signal [0-9]+ \(sig`)
 )
 
 type watchdogEvidence struct {
 	watchdog, pre, full, killing bool
+	hasContent                   bool
 	handler, monitor             bool
 	handlerCategories            map[string]bool
 	monitorCategories            map[string]bool
@@ -56,34 +56,48 @@ func ClassifyWatchdog(phase string, paths ...string) string {
 	}
 	var evidence watchdogEvidence
 	files := 0
+	partial := false
 	for _, path := range paths {
 		if files >= maxWatchdogFiles {
+			partial = true
 			break
 		}
 		info, err := os.Stat(path)
 		if err != nil || !info.Mode().IsRegular() {
+			partial = true
 			continue
 		}
 		file, err := os.Open(path)
 		if err != nil {
+			partial = true
 			continue
 		}
 		info, err = file.Stat()
 		if err != nil || !info.Mode().IsRegular() {
+			partial = true
 			_ = file.Close()
 			continue
 		}
 		files++
-		readWatchdogEvidence(file, &evidence)
-		_ = file.Close()
+		complete := readWatchdogEvidence(file, &evidence)
+		if !complete || info.Size() > maxWatchdogBytes {
+			partial = true
+		}
+		if err := file.Close(); err != nil {
+			partial = true
+		}
 	}
-	if files == 0 {
+	if files == 0 || !evidence.hasContent {
 		return unavailableWatchdogSummary(phase)
 	}
-	return evidence.summary(phase)
+	source := "observed"
+	if partial {
+		source = "partial"
+	}
+	return evidence.summary(phase, source)
 }
 
-func readWatchdogEvidence(input io.Reader, evidence *watchdogEvidence) {
+func readWatchdogEvidence(input io.Reader, evidence *watchdogEvidence) bool {
 	reader := bufio.NewReader(io.LimitReader(input, maxWatchdogBytes))
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64*1024), maxWatchdogBytes+1)
@@ -93,7 +107,9 @@ func readWatchdogEvidence(input io.Reader, evidence *watchdogEvidence) {
 		line := scanner.Text()
 		lower := strings.ToLower(line)
 		fields := strings.Fields(line)
-		if len(fields) == 0 {
+		if len(fields) > 0 {
+			evidence.hasContent = true
+		} else {
 			evidence.nativeHeaderLine = 0
 		}
 		if strings.Contains(lower, "watchdog") {
@@ -102,7 +118,7 @@ func readWatchdogEvidence(input io.Reader, evidence *watchdogEvidence) {
 		if preWatchdogPattern.MatchString(lower) {
 			evidence.pre = true
 		}
-		if fullWatchdogPattern.MatchString(lower) || mainWatchdogPattern.MatchString(line) {
+		if fullWatchdogPattern.MatchString(lower) {
 			evidence.full = true
 		}
 		if killingWatchdogPattern.MatchString(lower) {
@@ -133,6 +149,7 @@ func readWatchdogEvidence(input io.Reader, evidence *watchdogEvidence) {
 		}
 		updateNativeCrash(line, fields, lineNumber, evidence)
 	}
+	return scanner.Err() == nil
 }
 
 func classifyBlockedThreads(line string, evidence *watchdogEvidence) {
@@ -225,9 +242,9 @@ func updateNativeCrash(line string, fields []string, lineNumber int, evidence *w
 	}
 }
 
-func (e watchdogEvidence) summary(phase string) string {
-	return fmt.Sprintf("Watchdog evidence: phase=%s source=observed watchdog=%s pre_timeout=%s full_timeout=%s killing_system_process=%s blocked_handler=%s blocked_monitor=%s handler_category=%s monitor_category=%s monitor_service=%s am_proc_died=%s am_crash=%s am_anr=%s event_system_server_death=%s event_system_server_pid=%s event_system_server_time_utc=%s log_system_server_pid=%s log_system_server_time_utc=%s system_server_death=%s zygote_restart=%s fatal_java=%s fatal_native=%s causation=unconfirmed",
-		phase, present(e.watchdog), present(e.pre), present(e.full), present(e.killing),
+func (e watchdogEvidence) summary(phase, source string) string {
+	return fmt.Sprintf("Watchdog evidence: phase=%s source=%s watchdog=%s pre_timeout=%s full_timeout=%s killing_system_process=%s blocked_handler=%s blocked_monitor=%s handler_category=%s monitor_category=%s monitor_service=%s am_proc_died=%s am_crash=%s am_anr=%s event_system_server_death=%s event_system_server_pid=%s event_system_server_time_utc=%s log_system_server_pid=%s log_system_server_time_utc=%s system_server_death=%s zygote_restart=%s fatal_java=%s fatal_native=%s causation=unconfirmed",
+		phase, source, present(e.watchdog), present(e.pre), present(e.full), present(e.killing),
 		present(e.handler), present(e.monitor), category(e.handler, e.handlerCategories),
 		category(e.monitor, e.monitorCategories), component(e.monitor, e.monitorServices),
 		present(e.procDied), present(e.appCrash), present(e.appANR), present(e.eventServerDeath),
