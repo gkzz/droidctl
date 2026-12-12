@@ -21,6 +21,18 @@ on:
         description: Wait for three consecutive healthy Android framework samples
         type: boolean
         default: true
+      observe_framework:
+        description: Sample Android framework health for 120 seconds after boot (requires boot_only)
+        type: boolean
+        default: false
+      memory_mb:
+        description: Emulator RAM in MB (default uses the boot trial setting)
+        type: choice
+        default: "default"
+        options:
+          - "default"
+          - "2048"
+          - "4096"
       data_partition_mb:
         description: AVD userdata size in MB (default uses the SDK setting)
         type: choice
@@ -42,6 +54,8 @@ jobs:
       DROIDCTL_ANR_BOOT_ONLY: ${{ inputs.boot_only }}
       DROIDCTL_ANR_BOOT_TRIAL: ${{ inputs.boot_trial }}
       DROIDCTL_ANR_FRAMEWORK_READINESS: ${{ inputs.framework_readiness }}
+      DROIDCTL_ANR_OBSERVE_FRAMEWORK: ${{ inputs.observe_framework }}
+      DROIDCTL_ANR_MEMORY_MB: ${{ inputs.memory_mb }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -56,6 +70,10 @@ jobs:
       - name: Prepare evidence directory
         run: |
           set -euo pipefail
+          if [[ "$DROIDCTL_ANR_OBSERVE_FRAMEWORK" == true && "$DROIDCTL_ANR_BOOT_ONLY" != true ]]; then
+            echo 'observe_framework requires boot_only.' >&2
+            exit 1
+          fi
           mkdir -m 700 -p "$RUNNER_TEMP/pixel-launcher-anr"
           evidence="$RUNNER_TEMP/pixel-launcher-anr/run-$GITHUB_RUN_ID-attempt-$GITHUB_RUN_ATTEMPT"
           [[ ! -e "$evidence" && ! -L "$evidence" ]] || {
@@ -192,7 +210,9 @@ jobs:
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           trial_timeout=27m
-          if [[ "$DROIDCTL_ANR_BOOT_ONLY" == true ]]; then
+          if [[ "$DROIDCTL_ANR_OBSERVE_FRAMEWORK" == true ]]; then
+            trial_timeout=14m
+          elif [[ "$DROIDCTL_ANR_BOOT_ONLY" == true ]]; then
             trial_timeout=12m
           fi
           status=0

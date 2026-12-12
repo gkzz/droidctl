@@ -27,6 +27,27 @@ func TestANRBootOptions(t *testing.T) {
 	}
 }
 
+func TestANRMemoryOptions(t *testing.T) {
+	for _, tc := range []struct {
+		trial, memory string
+		want          []string
+	}{
+		{"B", "4096", []string{"-gpu", "swiftshader", "-cores", "4", "-memory", "4096"}},
+		{"B", "2048", []string{"-gpu", "swiftshader", "-cores", "4", "-memory", "2048"}},
+		{"D", "4096", []string{"-gpu", "swiftshader", "-wipe-data", "-memory", "4096"}},
+		{"D", "default", []string{"-gpu", "swiftshader", "-wipe-data"}},
+	} {
+		base, _ := anrBootOptions(tc.trial)
+		got, ok := anrMemoryOptions(base, tc.memory)
+		if !ok || !slices.Equal(got, tc.want) {
+			t.Errorf("trial %s at %s MB = %q, valid = %t, want %q", tc.trial, tc.memory, got, ok, tc.want)
+		}
+	}
+	if _, ok := anrMemoryOptions(nil, "8192"); ok {
+		t.Error("unsupported RAM condition was accepted")
+	}
+}
+
 func TestResearchErrorLabels(t *testing.T) {
 	output := "INFO | GPU uses Vulkan\n" +
 		"ERROR | Permission denied: /private/example\n" +

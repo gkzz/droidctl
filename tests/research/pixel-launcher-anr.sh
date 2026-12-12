@@ -7,12 +7,14 @@ serial=${2:?emulator serial required}
 transport=${DROIDCTL_ANR_TRANSPORT_ID:?transport ID required}
 evidence=${DROIDCTL_ANR_EVIDENCE:?evidence directory required}
 checkout=${DROIDCTL_MAESTRO_CHECKOUT:?pinned incident checkout required}
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+framework_evidence_script="$script_dir/anr-framework-evidence.sh"
 [[ "$ADB_SERVER_SOCKET" == "tcp:$endpoint" && "$ANDROID_SERIAL" == "$serial" ]]
 [[ "$(timeout --foreground 5s git -C "$checkout" rev-parse HEAD)" == 2798268c9468b14be320d7a1126c7cee7eaf3bc3 ]]
 
 target() {
-  local rows
-  rows=$(timeout --foreground 5s adb devices -l) || return
+  local timeout_seconds=${1:-5} rows
+  rows=$(timeout --foreground -k 1s "${timeout_seconds}s" adb devices -l) || return
   rows=$(awk 'NR > 1 && NF' <<< "$rows")
   [[ "$rows" != *$'\n'* ]] &&
     [[ "$rows" =~ ^${serial}[[:space:]]+device[[:space:]] ]] &&
@@ -89,11 +91,12 @@ capture_framework_probe() {
 }
 
 initial_server_pid=
-last_server_pid=
+last_server_pid=${DROIDCTL_ANR_LAST_SERVER_PID:-}
+[[ "$last_server_pid" =~ ^[1-9][0-9]{0,9}$ ]] || last_server_pid=
 record_server_pid() {
-  local phase=$1 deadline=$2 pid state=unavailable previous_state=unavailable
+  local phase=$1 deadline=$2 pid=unavailable state=unavailable previous_state=unavailable
   if capture_framework_probe "$deadline" "$phase-system-server" shell pidof system_server &&
-    pid=$(tr -d '\r' <"$evidence/framework-$phase-system-server.log") && [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
+    pid=$(tr -d '\r' <"$evidence/framework-$phase-system-server.log") && [[ "$pid" =~ ^[1-9][0-9]{0,9}$ ]]; then
     if [[ "$phase" == boot_ready ]]; then
       initial_server_pid=$pid
     fi
@@ -106,18 +109,90 @@ record_server_pid() {
       [[ "$pid" == "$last_server_pid" ]] || previous_state=changed
     fi
     last_server_pid=$pid
-    printf 'System server: phase=%s pid_state=%s previous_pid_state=%s\n' "$phase" "$state" "$previous_state" >&2
+    printf 'System server: phase=%s pid=%s pid_state=%s previous_pid_state=%s\n' "$phase" "$pid" "$state" "$previous_state" >&2
     return 0
   fi
-  printf 'System server: phase=%s pid_state=%s previous_pid_state=%s\n' "$phase" "$state" "$previous_state" >&2
+  pid=unavailable
+  printf 'System server: phase=%s pid=%s pid_state=%s previous_pid_state=%s\n' "$phase" "$pid" "$state" "$previous_state" >&2
   return 1
+}
+
+run_framework_evidence() {
+  local phase=$1 mode=$2
+  if target 2>/dev/null; then
+    bash "$framework_evidence_script" "$evidence" "$transport" "$phase" "$mode"
+  else
+    printf 'Memory %s: MemTotal_kib=unavailable MemAvailable_kib=unavailable MemFree_kib=unavailable SwapTotal_kib=unavailable SwapFree_kib=unavailable psi_some_avg10=unavailable psi_some_avg60=unavailable psi_some_avg300=unavailable psi_some_total_us=unavailable psi_full_avg10=unavailable psi_full_avg60=unavailable psi_full_avg300=unavailable psi_full_total_us=unavailable\n' "$phase"
+    printf 'Framework %s: system_server_pid=unavailable zygote=unavailable servicemanager=unavailable\n' "$phase"
+  fi
+}
+
+record_framework_recovery() {
+  local started=$SECONDS deadline=$((SECONDS + 30)) attempts=0 pid_changes=0 pm_failures=0
+  local previous_pid=$last_server_pid result=not_observed window=complete phase output line pid pm pm_log sample_log sample_err sample_pid pm_pid remaining probe_limit
+  while (( attempts < 6 && SECONDS <= deadline )); do
+    remaining=$((deadline - SECONDS))
+    (( remaining > 0 )) || break
+    probe_limit=3
+    (( remaining < probe_limit )) && probe_limit=$remaining
+    if ! target "$probe_limit" 2>/dev/null; then
+      window=transport_unavailable
+      result=unavailable
+      break
+    fi
+    remaining=$((deadline - SECONDS))
+    (( remaining > 0 )) || break
+    probe_limit=$(( remaining < 3 ? remaining : 3 ))
+    attempts=$((attempts + 1))
+    phase=$(printf 'recovery-%02d' "$attempts")
+    sample_log="$evidence/framework-$phase-summary.stdout.log"
+    sample_err="$evidence/framework-$phase-summary.stderr.log"
+    pm_log="$evidence/framework-$phase-pm.stdout.log"
+    DROIDCTL_ANR_PROBE_TIMEOUT_SECONDS=$probe_limit \
+      bash "$framework_evidence_script" "$evidence" "$transport" "$phase" sample >"$sample_log" 2>"$sample_err" &
+    sample_pid=$!
+    (ulimit -f 1024 && timeout --foreground -k 1s "${probe_limit}s" "${device[@]}" shell pm path android) \
+      >"$pm_log" 2>"$evidence/framework-$phase-pm.stderr.log" &
+    pm_pid=$!
+    wait "$sample_pid" || true
+    if wait "$pm_pid" && grep -Eq '^package:/[^[:space:]]+' "$pm_log"; then
+      pm=responded
+    else
+      pm_failures=$((pm_failures + 1))
+      pm=unavailable
+    fi
+    output=$(cat -- "$sample_log" 2>/dev/null || true)
+    printf '%s\n' "$output"
+    line=$(awk -v prefix="Framework $phase:" 'index($0, prefix) == 1 { print; exit }' <<< "$output")
+    pid=$(sed -n 's/.* system_server_pid=\([0-9][0-9]*\).*/\1/p' <<< "$line")
+    [[ "$pid" =~ ^[1-9][0-9]{0,9}$ ]] || pid=unavailable
+    if [[ "$pid" != unavailable ]]; then
+      if [[ -n "$previous_pid" && "$pid" != "$previous_pid" ]]; then
+        pid_changes=$((pid_changes + 1))
+      fi
+      previous_pid=$pid
+    fi
+    printf 'Framework %s PM: status=%s\n' "$phase" "$pm"
+    if [[ "$pid" != unavailable && "$pm" == responded ]]; then
+      result=observed
+      break
+    fi
+    remaining=$((deadline - SECONDS))
+    (( remaining > 0 )) || break
+    if (( remaining > 5 )); then
+      remaining=5
+    fi
+    sleep "$remaining" || true
+  done
+  printf 'Framework recovery: attempts=%s pid_changes=%s pm_failures=%s result=%s observation=single_sample window=%s elapsed_seconds=%s\n' \
+    "$attempts" "$pid_changes" "$pm_failures" "$result" "$window" "$((SECONDS - started))"
 }
 
 record_framework_state() {
   local phase=$1 deadline=$((SECONDS + 25))
   if ! target 2>/dev/null; then
     printf 'Framework after %s: transport=unavailable\n' "$phase" >&2
-    printf 'System server: phase=%s pid_state=unavailable previous_pid_state=unavailable\n' "$phase" >&2
+    printf 'System server: phase=%s pid=unavailable pid_state=unavailable previous_pid_state=unavailable\n' "$phase" >&2
     record_guest_state "$phase" "$deadline" false
     return
   fi
@@ -182,7 +257,7 @@ record_framework_state() {
         line = tolower($0)
         if (line ~ /no space left on device|not enough (free )?space|insufficient storage|enospc/) storage = 1
         if (line ~ /outofmemoryerror|out of memory|oom.kill/) oom = 1
-        if (line ~ /^[wef]\/(lmkd|lowmemorykiller)[ (]/) lmkd = 1
+        if (line ~ /^[wef]\/(lmkd|lowmemorykiller)[ (]/ && line ~ /kill|pressure|oom/) lmkd = 1
         if (line ~ /^[wef]\/watchdog[ (]|watchdog.*(blocked|kill|timeout)/) watchdog = 1
         if (line ~ /deadobjectexception|dead_object|binder.*(broken pipe|has died|failed)/) binder = 1
       }
@@ -405,6 +480,7 @@ if [[ ! -f "$apk" || ! -s "$apk" || ! -r "$apk" ]]; then
 fi
 target 2>/dev/null || { echo 'Dedicated AVD transport verification failed before installation.' >&2; exit 1; }
 record_server_pid before_install "$((SECONDS + 4))" || true
+run_framework_evidence before_install sample || true
 apk_bytes=unavailable
 if ! apk_bytes=$(stat -c %s -- "$apk" 2>/dev/null) || [[ ! "$apk_bytes" =~ ^[0-9]+$ ]]; then
   apk_bytes=unavailable
@@ -425,6 +501,7 @@ printf 'APK install timing: boot_to_install_ms=%s\n' "$boot_to_install_ms"
 if (ulimit -f 32768 && timeout --foreground -k 5s 3m "${device[@]}" install -r "$apk") > "$install_log" 2>&1; then
   printf 'succeeded\n' > "$evidence/apk-install-status"
   echo 'APK installation completed.'
+  run_framework_evidence install_success sample || true
   if target 2>/dev/null; then
     record_guest_state install_success "$((SECONDS + 8))" true
   else
@@ -438,7 +515,11 @@ else
   if (( elapsed_ms < 0 )); then
     elapsed_ms=unavailable
   fi
-  record_framework_state install_failure || true
+  record_framework_state install_failure &
+  legacy_framework_capture_pid=$!
+  run_framework_evidence install_failure restart || true
+  wait "$legacy_framework_capture_pid" || true
+  record_framework_recovery || true
   record_host_storage install_failure
 
   log_state=unavailable

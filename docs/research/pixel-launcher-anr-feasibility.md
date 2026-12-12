@@ -117,8 +117,10 @@ The GPU backend, CPU and RAM allocation, and data wipe are comparison variables.
 
 Select `boot_only` to skip the incident checkout, APK build, and Maestro setup.
 Both modes use the same boot gate. The owned transport must report `device` and return `sys.boot_completed=1`.
+`memory_mb` selects `default`, `2048`, or `4096`. `default` uses the selected boot trial's RAM setting. A numeric choice overrides only the Emulator `-memory` value.
+The optional `observe_framework` input enables a 120-second framework observation in boot-only mode. It defaults to off.
 An observed `offline` transition is evidence. A poll can miss it if Android connects between samples.
-A boot-only run ends after the selected readiness checks and cleanup. A normal run proceeds to the Unicode flow.
+A boot-only run ends after the selected readiness checks, any observation window, and cleanup. A normal run proceeds to the Unicode flow.
 
 Use one `boot_trial` per dispatch. Trial B is the workflow default for the storage comparison.
 
@@ -171,14 +173,37 @@ The Go trial starts the optional wait after observing `sys.boot_completed=1`, be
 Each sample rechecks `sys.boot_completed=1`, a single `system_server` PID, and a successful `pm path android` response on the original transport.
 The trial requires three consecutive successful samples with the same PID. It waits five seconds between samples and allows up to three seconds per probe.
 A failed sample clears the streak. A changed PID starts a new streak if every probe in the sample succeeds.
-The wait ends after 60 seconds, or sooner if the original transport or owned Emulator process cannot be verified.
-A failed wait stops the trial before APK installation and retains the observations. The job reports a readiness timeout as a separate failure.
+The readiness wait ends after 60 seconds, or sooner if the original transport or owned Emulator process cannot be verified.
+A failed wait stops the normal trial before APK installation and retains the observations. Boot-only framework observation can continue for the rest of its 120-second window after a readiness timeout, while the original transport remains verified.
+The job reports a readiness timeout separately from the observation result.
 
 The job summary records `framework_ready`, `framework_wait_ms`, `framework_probe_attempts`, `framework_probe_failures`, and `system_server_pid_changed`.
-The attempt and failure counts refer to samples. Individual probe results and bounded raw output stay in private `framework-readiness.jsonl`.
+The attempt and failure counts refer to readiness samples. Individual probe results and bounded raw output stay in private `framework-readiness.jsonl`.
 The existing `boot_to_install_ms` metric includes framework wait time when installation starts.
-Compare the APK and Unicode flow outcomes across the two conditions.
-Keep RAM increases and an Android reboot as separate experiments so the readiness comparison measures one change.
+The boot-only summary reports the observation status and elapsed time, sample count, observed `system_server` PID changes, and Package Manager response failures.
+It counts unavailable PIDs and unobserved Package Manager probes separately. Sample logs report the numeric PID or `unavailable` when it could not be read.
+Take a bounded framework snapshot when a PID change is observed. The observation includes `MemTotal`, `MemAvailable`, `MemFree`, `SwapTotal`, and `SwapFree` in KiB, plus `some` and `full` memory pressure stall information (PSI) when available.
+Probe `init.svc.zygote` and `init.svc.servicemanager`. Keep bounded kernel and system log captures private, and report fixed labels for recognized OOM, low-memory-killer, watchdog, and framework markers.
+The trial samples memory and init service state before and after installation. After an install failure, it captures framework diagnostics and then observes recovery for up to 30 seconds.
+An unavailable or invalid probe remains `unavailable`. These measurements can support comparison but do not establish that memory pressure caused a process exit.
+
+Compare 2048 MB and 4096 MB with trial B, 8192 MB data partition, four cores, SwiftShader, the same Android 17 16 KB image, APK, streamed install, and readiness setting.
+The RAM selection changes only `-memory`. Record the effective AVD profile and image details for every run.
+The shared log excerpt for [run 48912149823](https://github.com/gkzz/droidctl/actions/runs/48912149823) reports a PID change during the 2048 MB readiness wait.
+The wait passed in 30,880 ms, and the streamed install then failed with `broken_pipe`.
+
+Use the same revision with `boot_trial=B`, `data_partition_mb=8192`, and `framework_readiness=true` for each dispatch.
+
+| Condition | `memory_mb` | `boot_only` | `observe_framework` |
+| --- | --- | --- | --- |
+| Install comparison | 2048 | false | false |
+| Install comparison | 4096 | false | false |
+| APK-free control | 2048 | true | true |
+| APK-free control | 4096 | true | true |
+
+The APK-free observation window begins at `sys.boot_completed=1` and includes readiness samples.
+Compare PID changes and Package Manager response failures between the controls. Compare memory measurements and install outcomes under the two RAM settings.
+Keep Android reboot and other system image changes as separate experiments.
 
 The pinned [maestro-playground boot script](https://github.com/gkzz/maestro-playground/blob/2798268c9468b14be320d7a1126c7cee7eaf3bc3/utils/setup/android/android-emulator.sh) reboots Android after setting the locale.
 It then checks boot completion, the expected locale, and Package Manager. The boot animation property appears only in diagnostics.
@@ -207,6 +232,8 @@ DROIDCTL_ANR_EVIDENCE=/absolute/private/path/to/new-evidence \
 
 For a local boot-only trial, set `DROIDCTL_ANR_BOOT_ONLY=true` and omit `DROIDCTL_MAESTRO_CHECKOUT`.
 Set `DROIDCTL_ANR_FRAMEWORK_READINESS=true` to enable the framework wait in either mode. Local runs skip it when this variable is unset.
+Set `DROIDCTL_ANR_MEMORY_MB` to `2048` or `4096` to override only the RAM value. Leave it unset to use the boot trial setting.
+Set `DROIDCTL_ANR_OBSERVE_FRAMEWORK=true` to observe framework health for up to 120 seconds in boot-only mode. Use `-timeout 14m` or longer for this mode.
 Set `DROIDCTL_ANR_BOOT_TRIAL` to select A through E. An unset value selects A.
 Use a fresh dedicated AVD for each comparison, including trials that wipe its data.
 For the local 8192 MB comparison, set `disk.dataPartition.size=8192M` once in the new AVD's `config.ini` before the first boot and set `DROIDCTL_ANR_BOOT_TRIAL=B`.
