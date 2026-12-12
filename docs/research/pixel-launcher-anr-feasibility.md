@@ -208,8 +208,62 @@ Keep Android reboot and other system image changes as separate experiments.
 The pinned [maestro-playground boot script](https://github.com/gkzz/maestro-playground/blob/2798268c9468b14be320d7a1126c7cee7eaf3bc3/utils/setup/android/android-emulator.sh) reboots Android after setting the locale.
 It then checks boot completion, the expected locale, and Package Manager. The boot animation property appears only in diagnostics.
 The [AVD creation script](https://github.com/gkzz/maestro-playground/blob/2798268c9468b14be320d7a1126c7cee7eaf3bc3/utils/setup/android/android-avd.sh) passes the hardware profile to `avdmanager`.
+The [maestro-playground Android Emulator setup action](https://github.com/gkzz/maestro-playground/blob/c7e71b5bed0962a2160d4b680f4f893c6a1e5932/.github/actions/setup-android-emulator/action.yml) calls separate SDK, AVD creation, and boot scripts.
 The [original incident job](https://github.com/gkzz/maestro-playground/actions/runs/46159601678/job/141023719951) used `pixel_9` and omitted `-memory` and `-cores`.
 Its log does not report `hw.ramSize` or guest `MemTotal`. The effective memory difference remains unknown.
+
+### 4096 MB RAM trial and reboot comparison
+
+The shared log excerpt for [run 48916513271](https://github.com/gkzz/droidctl/actions/runs/48916513271) confirms that the selected 4096 MB RAM appeared as 3.82 GiB in guest `MemTotal`.
+`MemAvailable` was 2.89 GiB after boot, 3.01 GiB after the first PID change, and 2.72 GiB before readiness completed.
+Other `MemAvailable` samples measured 2.66 GiB before installation, 3.27 GiB after the install failure, and 2.95 GiB after framework recovery.
+The install-time sample reported no swap in use. Kernel OOM, a system_server OOM kill, and lmkd were unobserved. Memory PSI was unavailable.
+
+The observed system_server PID sequence was `680`, `2050`, unavailable during the failure, then `3923` after recovery.
+The first change was recorded 5.487 seconds after boot completion, readiness passed at 16.572 seconds, and installation began at 17.975 seconds.
+The install failed with `broken_pipe` about 19.359 seconds after boot completion. Package Manager responded after recovery.
+The recovery result is one successful sample and does not establish a stable framework.
+
+The first PID change snapshot reported `watchdog=present`. The install failure snapshot reported `watchdog=unobserved`.
+These labels do not identify a Watchdog kill or its cause. The current marker only establishes that matching Watchdog-related log text was present in the captured window.
+The 4096 MB result lowers the priority of chronic guest RAM shortage. It does not rule out a short memory spike or pressure on the host.
+Further RAM increases are not the next comparison.
+
+Keep trial B, `memory_mb=4096`, `data_partition_mb=8192`, four cores, SwiftShader, the Android 17 16 KB image, and `framework_readiness=true` for the comparison.
+Use `reboot_after_boot=false` for conditions A and B, then `true` for conditions C and D.
+Conditions A and C run the APK and Maestro flow. Conditions B and D use boot-only observation for 120 seconds.
+
+| Condition | `reboot_after_boot` | `boot_only` | `observe_framework` |
+| --- | --- | --- | --- |
+| A, no reboot with install | false | false | false |
+| B, no reboot control | false | true | true |
+| C, reboot with install | true | false | false |
+| D, reboot control | true | true | true |
+
+The `reboot_after_boot` workflow input defaults to false. Set `DROIDCTL_ANR_REBOOT_AFTER_BOOT=true` for local runs.
+When enabled, the trial issues one `adb reboot` after the first `sys.boot_completed=1` observation and preserves userdata.
+Both conditions use the existing Emulator launch options, including `-no-boot-anim`, and keep the guest's locale and animation settings.
+The normal readiness loop and 60-second readiness limit apply after the selected boot completion. The optional 120-second boot-only observation also starts after that point.
+
+Before reboot, verify the owned Emulator process, expected serial, original ADB server, and online transport ID.
+After reboot, wait for that serial to return online and discover its current transport ID from the owned ADB server.
+Verify the Emulator process and serial again, and require `/proc/sys/kernel/random/boot_id` to differ from the pre-reboot value before starting readiness.
+The transport ID may stay the same or change. Continue only with the currently listed ID after validating it against the dedicated serial and online state.
+If the process, serial, transport, or changed boot ID cannot be verified, stop the trial and keep the evidence already collected.
+The trial records both boot IDs in private evidence and logs the transport IDs and available system_server PIDs before and after reboot.
+
+### Watchdog evidence and limits
+
+The trial starts bounded, continuous `logcat` capture for the `main`, `system`, `crash`, and `events` buffers as soon as the initial transport is online.
+It starts a separate capture for the verified reboot transport. Each capture keeps up to 4 MiB of private logcat output, retaining the beginning and end if the limit is reached.
+The trial makes a best-effort attempt to read `system_server_watchdog` from DropBox on the final verified transport, including after install failure and recovery observation.
+The DropBox request allows up to 15 seconds and 1 MiB. A report can contain entries from either boot. Missing permission or an absent report is recorded as unavailable.
+
+The public trial log uses allowlisted classifications for Watchdog evidence. It distinguishes related log messages, pre-timeout, full timeout, and messages that explicitly say Watchdog is killing the system process.
+It also classifies blocked handlers and monitors, system_server death, zygote restart, fatal Java exceptions, and native crashes.
+Service and thread names are mapped to known categories. A marker describes evidence in a bounded capture and leaves causation unconfirmed.
+
+The reboot comparison and Watchdog collection await Android emulator verification. The cause of the observed process changes remains unknown.
 
 ### Local reproduction and raw evidence
 
@@ -234,6 +288,8 @@ For a local boot-only trial, set `DROIDCTL_ANR_BOOT_ONLY=true` and omit `DROIDCT
 Set `DROIDCTL_ANR_FRAMEWORK_READINESS=true` to enable the framework wait in either mode. Local runs skip it when this variable is unset.
 Set `DROIDCTL_ANR_MEMORY_MB` to `2048` or `4096` to override only the RAM value. Leave it unset to use the boot trial setting.
 Set `DROIDCTL_ANR_OBSERVE_FRAMEWORK=true` to observe framework health for up to 120 seconds in boot-only mode. Use `-timeout 14m` or longer for this mode.
+Set `DROIDCTL_ANR_REBOOT_AFTER_BOOT=true` to request one userdata-preserving Android reboot after initial boot completion.
+Use `-timeout 31m` for the full reboot trial or `-timeout 18m` when combining reboot and boot-only observation.
 Set `DROIDCTL_ANR_BOOT_TRIAL` to select A through E. An unset value selects A.
 Use a fresh dedicated AVD for each comparison, including trials that wipe its data.
 For the local 8192 MB comparison, set `disk.dataPartition.size=8192M` once in the new AVD's `config.ini` before the first boot and set `DROIDCTL_ANR_BOOT_TRIAL=B`.

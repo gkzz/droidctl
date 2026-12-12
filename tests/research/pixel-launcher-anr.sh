@@ -7,6 +7,11 @@ serial=${2:?emulator serial required}
 transport=${DROIDCTL_ANR_TRANSPORT_ID:?transport ID required}
 evidence=${DROIDCTL_ANR_EVIDENCE:?evidence directory required}
 checkout=${DROIDCTL_MAESTRO_CHECKOUT:?pinned incident checkout required}
+android_version=${DROIDCTL_ANR_ANDROID_VERSION:-17}
+case "$android_version" in
+  16|17) ;;
+  *) printf 'Unsupported Android version for the incident flow.\n' >&2; exit 2 ;;
+esac
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 framework_evidence_script="$script_dir/anr-framework-evidence.sh"
 [[ "$ADB_SERVER_SOCKET" == "tcp:$endpoint" && "$ANDROID_SERIAL" == "$serial" ]]
@@ -466,7 +471,7 @@ printf 'metadata_status=%s metadata_failure_count=%s metadata_first_failure=%s m
 
 cd "$checkout"
 export MISE_CONFIG_FILE="$checkout/.config/mise/config.toml"
-export ANDROID_VERSION=17 E2E_LOCALE=en E2E_FLOW=unicode E2E_REQUIRE_SCREENSHOT_BASELINE=true
+export ANDROID_VERSION="$android_version" E2E_LOCALE=en E2E_FLOW=unicode E2E_REQUIRE_SCREENSHOT_BASELINE=true
 export MAESTRO_HOST=127.0.0.1
 unset E2E_SCREENSHOT_BASELINE
 if [[ -e local/android.env || -L local/android.env ]]; then
@@ -660,7 +665,8 @@ target || { echo 'Dedicated AVD transport verification failed before the flow.' 
 flow_workspace=$(mktemp -d "$evidence/maestro-work.XXXXXX")
 mkdir -p "$flow_workspace/.maestro/unicode" "$flow_workspace/e2e/baselines"
 cp -- "$checkout/.maestro/unicode/android.yml" "$flow_workspace/.maestro/unicode/android.yml"
-cp -- "$checkout/e2e/baselines/android-17-unicode-field-en.png" "$flow_workspace/e2e/baselines/android-17-unicode-field-en.png"
+baseline="e2e/baselines/android-$android_version-unicode-field-en.png"
+cp -- "$checkout/$baseline" "$flow_workspace/$baseline"
 export GITHUB_WORKSPACE="$flow_workspace"
 
 flow_status=0

@@ -192,7 +192,8 @@ if [ "$1" = -k ]; then shift 2; fi
 shift
 exec "$@"`,
 		"make": "exit 2",
-		"mise": "exit 42",
+		"mise": `if [ "${TEST_INSTALL_CASE:-}" = android-16-install ] && [ "${ANDROID_VERSION:-}" = 16 ]; then exit 43; fi
+exit 42`,
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0700); err != nil {
 			t.Fatal(err)
@@ -204,6 +205,7 @@ exec "$@"`,
 		override, missing            bool
 	}{
 		{"install-succeeded", "Success", "Maestro version verification failed.", "", 42, false, false},
+		{"android-16-install", "Success", "Maestro version verification failed.", "", 43, false, false},
 		{"malformed-memory", "synthetic install error", "APK installation failed (adb install, exit=1, reason=unclassified).", "", 1, false, false},
 		{"kernel-unavailable", "synthetic install error", "APK installation failed (adb install, exit=1, reason=unclassified).", "", 1, false, false},
 		{"package-manager", "adb: failed to install /private/example.apk: Failure [INSTALL_FAILED_NO_MATCHING_ABIS: private message]", "APK installation failed (adb install, exit=1, reason=INSTALL_FAILED_NO_MATCHING_ABIS).", "mode=unknown pm_response=failure pm_code=INSTALL_FAILED_NO_MATCHING_ABIS log_state=nonempty", 1, false, false},
@@ -255,7 +257,7 @@ exec "$@"`,
 			defer cancel()
 			cmd := exec.CommandContext(ctx, "bash", "../../tests/research/pixel-launcher-anr.sh", "127.0.0.1:5037", "emulator-5554")
 			installStatus := tc.status
-			if tc.name == "install-succeeded" {
+			if tc.name == "install-succeeded" || tc.name == "android-16-install" {
 				installStatus = 0
 			}
 			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"),
@@ -263,6 +265,9 @@ exec "$@"`,
 				"DROIDCTL_ANR_TRANSPORT_ID=1", "DROIDCTL_ANR_EVIDENCE="+evidence,
 				"DROIDCTL_MAESTRO_CHECKOUT="+checkout, "TEST_INSTALL_OUTPUT="+tc.output,
 				"TEST_INSTALL_STATUS="+strconv.Itoa(installStatus), "TEST_INSTALL_CASE="+tc.name)
+			if tc.name == "android-16-install" {
+				cmd.Env = append(cmd.Env, "DROIDCTL_ANR_ANDROID_VERSION=16")
+			}
 			out, err := cmd.CombinedOutput()
 			var exitErr *exec.ExitError
 			if !errors.As(err, &exitErr) || exitErr.ExitCode() != tc.status {

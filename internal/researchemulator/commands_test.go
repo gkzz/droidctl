@@ -47,3 +47,26 @@ func TestEmulatorCommand(t *testing.T) {
 		t.Errorf("ExtraFiles = %v, want no extra files", cmd.ExtraFiles)
 	}
 }
+
+func TestStartupFlags(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		startup Startup
+		want    []string
+	}{
+		{"control", Startup{}, []string{"-no-boot-anim"}},
+		{"delay", Startup{DelayADB: true}, []string{"-no-boot-anim", "-delay-adb"}},
+		{"animation", Startup{BootAnimation: true}, nil},
+		{"both", Startup{BootAnimation: true, DelayADB: true}, []string{"-delay-adb"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := tc.startup.Command("/emulator", "avd", "-gpu", "swiftshader")
+			want := []string{"/emulator", "-avd", "avd", "-port", "5554", "-no-window", "-no-audio", "-no-snapshot"}
+			want = append(want, tc.want...)
+			want = append(want, "-accel", "on", "-gpu", "swiftshader")
+			if !slices.Equal(cmd.Args, want) {
+				t.Errorf("args = %q, want %q", cmd.Args, want)
+			}
+		})
+	}
+}
