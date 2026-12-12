@@ -163,8 +163,32 @@ jobs:
         if: ${{ inputs.research_backend == 'go' }}
         run: mise install --locked go
       - uses: ./.github/actions/setup-emulator-host
+      - name: Select Android command-line tools for the Pixel 9 trial
+        id: pixel_tools
+        if: inputs.avd_profile == 'pixel_9'
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/cmdline-tools"
+          version=22.0
+          echo "Runner command-line tools and available device profiles"
+          grep '^Pkg.Revision=' "$tools/latest/source.properties"
+          "$tools/latest/bin/avdmanager" list device -c
+          directory=latest
+          if ! grep -Fxq "Pkg.Revision=$version" "$tools/latest/source.properties"; then
+            directory=$version
+            "$tools/latest/bin/sdkmanager" --install "cmdline-tools;$version"
+          fi
+          grep -Fx "Pkg.Revision=$version" "$tools/$directory/source.properties"
+          profiles=$("$tools/$directory/bin/avdmanager" list device -c)
+          printf 'Profiles in %s\n%s\n' "$directory" "$profiles"
+          grep -Fxq pixel_9 <<< "$profiles" || {
+            echo "Pixel 9 is unavailable in command-line tools $version." >&2
+            exit 1
+          }
+          echo "directory=$directory" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/setup-android-emulator
         with:
+          command-line-tools: ${{ steps.pixel_tools.outputs.directory || 'latest' }}
           image: ${{ env.IMAGE }}
           avd-name: ${{ env.DROIDCTL_ANR_AVD }}
           android-user-home: ${{ runner.temp }}/android-anr-${{ github.run_id }}-${{ github.run_attempt }}
