@@ -185,6 +185,10 @@ The attempt and failure counts refer to readiness samples. Individual probe resu
 The existing `boot_to_install_ms` metric includes framework wait time when installation starts.
 The boot-only summary reports the observation status and elapsed time, sample count, observed `system_server` PID changes, and Package Manager response failures.
 It counts unavailable PIDs and unobserved Package Manager probes separately. Sample logs report the numeric PID or `unavailable` when it could not be read.
+Both boot-only observers schedule the first sample at boot completion and later samples at five-second offsets for 120 seconds.
+They probe the PID and Package Manager concurrently with a three-second timeout per probe.
+An unavailable PID preserves the last valid PID for the next comparison.
+The main harness includes readiness samples in this schedule. Extra diagnostics can delay individual samples.
 Take a bounded framework snapshot when a PID change is observed. The observation includes `MemTotal`, `MemAvailable`, `MemFree`, `SwapTotal`, and `SwapFree` in KiB, plus `some` and `full` memory pressure stall information (PSI) when available.
 Probe `init.svc.zygote` and `init.svc.servicemanager`. Keep bounded kernel and system log captures private, and report fixed labels for recognized OOM, low-memory-killer, watchdog, and framework markers.
 The trial samples memory and init service state before and after installation. After an install failure, it captures framework diagnostics and then observes recovery for up to 30 seconds.
@@ -263,6 +267,8 @@ The trial makes a best-effort attempt to read `system_server_watchdog` from Drop
 The DropBox request allows up to 15 seconds and 1 MiB. A report can contain entries from either boot. Missing permission or an absent report is recorded as unavailable.
 
 The public trial log uses allowlisted classifications for Watchdog evidence. It distinguishes related log messages, pre-timeout, full timeout, and messages that explicitly say Watchdog is killing the system process.
+A Watchdog tag alone establishes only that a related message appeared. A full timeout requires an explicit timeout or kill marker.
+The classifier reports `source=unavailable` if it finds no usable lines and `source=partial` if a read error or byte limit interrupts usable input.
 It also classifies blocked handlers and monitors, system_server death, zygote restart, fatal Java exceptions, and native crashes.
 Service and thread names are mapped to known categories. A marker describes evidence in a bounded capture and leaves causation unconfirmed.
 
@@ -397,6 +403,8 @@ These runs leave the effect of a guest reboot on the Maestro failure undetermine
 Use `research_backend=adb-cli` to check whether process changes occur without the main research harness.
 The Go control command runs on the same Ubuntu 24.04 host with the same SDK-created AVD profile and system image.
 It starts and observes the Emulator through the official CLI and uses its own ADB polling loop.
+The control reports `completed` only after the full window. A shorter window reports `incomplete`, cancellation reports `interrupted`, and transport loss reports `transport_lost`.
+Each unfinished observation returns a nonzero status. A completed observation can still record PID changes and Package Manager failures.
 The backend records SDK package and tool metadata, AVD configuration, and guest build, page size, display, and memory values. The boot ID stays in private evidence.
 It starts private bounded logcat capture before boot completion and polls PID and Package Manager response for 120 seconds without installing an APK.
 If this backend reproduces process changes, that run does not require APK installation or the Go harness. The observation does not identify whether Android, Emulator, or host caused the failure.

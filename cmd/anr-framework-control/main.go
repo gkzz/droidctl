@@ -21,11 +21,10 @@ import (
 )
 
 const (
-	adbPort           = "15037"
-	serial            = "emulator-5554"
-	maxCaptureBytes   = 1 << 20
-	maxLogcatBytes    = 8 << 20
-	observationWindow = 120 * time.Second
+	adbPort         = "15037"
+	serial          = "emulator-5554"
+	maxCaptureBytes = 1 << 20
+	maxLogcatBytes  = 8 << 20
 )
 
 var (
@@ -114,6 +113,7 @@ func run() int {
 }
 
 type trial struct {
+	lastPID                                                 string
 	ctx                                                     context.Context
 	cfg                                                     config
 	started                                                 time.Time
@@ -127,6 +127,7 @@ type trial struct {
 	samples, pidChanges, pidUnavailable, pmFailures         int
 	trialStatus                                             int
 	observationStatus                                       int
+	observationResult                                       string
 	pageSize                                                string
 	pageMatch                                               string
 	metadata                                                guestMetadata
@@ -150,10 +151,10 @@ func newTrial(ctx context.Context, cfg config, deadline time.Time) *trial {
 	imageDir := strings.ReplaceAll(cfg.image, ";", string(filepath.Separator))
 	return &trial{
 		ctx: ctx, cfg: cfg, started: time.Now(), deadline: deadline,
-		adbPath:      filepath.Join(cfg.androidHome, "platform-tools", "adb"),
-		emulatorPath: filepath.Join(cfg.androidHome, "emulator", "emulator"),
-		imageDir:     filepath.Join(cfg.androidHome, imageDir),
-		trialStatus:  125, pageSize: "unavailable", pageMatch: "unavailable",
+		adbPath:           filepath.Join(cfg.androidHome, "platform-tools", "adb"),
+		emulatorPath:      filepath.Join(cfg.androidHome, "emulator", "emulator"),
+		imageDir:          filepath.Join(cfg.androidHome, imageDir),
+		observationResult: "not_started", trialStatus: 125, pageSize: "unavailable", pageMatch: "unavailable",
 	}
 }
 
@@ -187,8 +188,8 @@ func (t *trial) execute() error {
 	if t.pageMatch == "false" {
 		t.trialStatus = 2
 	}
-	fmt.Printf("Framework control result: backend=adb_cli expected_page_size=%s actual_page_size=%s boot_only=true samples=%d system_server_pid_changes=%d system_server_pid_unavailable=%d pm_probe_failures=%d observation_seconds=%d\n",
-		t.cfg.expectedPageSize, t.pageSize, t.samples, t.pidChanges, t.pidUnavailable, t.pmFailures, t.observationSeconds)
+	fmt.Printf("Framework control result: backend=adb_cli expected_page_size=%s actual_page_size=%s boot_only=true samples=%d system_server_pid_changes=%d system_server_pid_unavailable=%d pm_probe_failures=%d observation_status=%s observation_seconds=%d\n",
+		t.cfg.expectedPageSize, t.pageSize, t.samples, t.pidChanges, t.pidUnavailable, t.pmFailures, t.observationResult, t.observationSeconds)
 	return nil
 }
 
@@ -559,9 +560,20 @@ func (t *trial) captureGuest(name, command string, timeout time.Duration) (strin
 }
 
 func (t *trial) observeFramework() {
-	end := t.bootReady.Add(observationWindow)
-	next := t.bootReady
-	var previousPID string
+	started := t.bootReady
+	end := t.bootReady.Add(researchanr.ObservationWindow)
+	next := researchanr.SampleTime(t.bootReady, 0)
+	parent := t.ctx
+	if t.deadline.Before(end) {
+		end = t.deadline
+	}
+	window, cancel := context.WithDeadline(parent, end)
+	t.ctx = window
+	defer func() {
+		t.ctx = parent
+		cancel()
+	}()
+	transportLost := false
 	for time.Now().Before(end) && time.Now().Before(t.deadline) && t.ctx.Err() == nil {
 		if delay := time.Until(next); delay > 0 {
 			timer := time.NewTimer(delay)
@@ -579,7 +591,7 @@ func (t *trial) observeFramework() {
 		phase := fmt.Sprintf("sample-%03d", t.samples)
 		if !t.emulator.alive() || t.verifyTarget() != nil {
 			fmt.Printf("Framework control transport unavailable: phase=%s\n", phase)
-			t.observationStatus = 1
+			transportLost = window.Err() == nil
 			break
 		}
 		type probe struct {
@@ -589,17 +601,17 @@ func (t *trial) observeFramework() {
 		health := make(chan probe, 1)
 		pm := make(chan probe, 1)
 		go func() {
-			output, err := t.captureGuest(phase+"-health", "printf 'PID_BEGIN\\n'; pidof system_server 2>/dev/null || true; printf '\\nMEMINFO_BEGIN\\n'; cat /proc/meminfo || true; printf 'MEMINFO_END\\n'", 5*time.Second)
+			output, err := t.captureGuest(phase+"-health", "printf 'PID_BEGIN\\n'; pidof system_server 2>/dev/null || true; printf '\\nMEMINFO_BEGIN\\n'; cat /proc/meminfo || true; printf 'MEMINFO_END\\n'", researchanr.ProbeTimeout)
 			health <- probe{output, err}
 		}()
 		go func() {
-			output, err := t.captureGuest(phase+"-pm", "pm path android", 5*time.Second)
+			output, err := t.captureGuest(phase+"-pm", "pm path android", researchanr.ProbeTimeout)
 			pm <- probe{output, err}
 		}()
 		healthResult, pmResult := <-health, <-pm
 		pid, memory := parseHealth(healthResult.output)
 		pmStatus := "unresponsive"
-		if pmResult.err == nil && strings.Contains(pmResult.output, "package:/") {
+		if pmResult.err == nil && strings.HasPrefix(strings.TrimSpace(pmResult.output), "package:/") && len(strings.TrimSpace(pmResult.output)) > len("package:/") {
 			pmStatus = "responded"
 		} else {
 			if pmResult.err != nil {
@@ -612,25 +624,55 @@ func (t *trial) observeFramework() {
 			memory = [5]string{"unavailable", "unavailable", "unavailable", "unavailable", "unavailable"}
 		}
 		timeUTC := time.Now().UTC().Format("2006-01-02T15:04:05Z")
-		if pid == "unavailable" {
-			t.pidUnavailable++
-			fmt.Printf("Framework control sample: phase=%s time_utc=%s after_boot_seconds=%d pid=unavailable pm=%s mem_total_kib=%s mem_available_kib=%s mem_free_kib=%s swap_total_kib=%s swap_free_kib=%s\n", phase, timeUTC, int(time.Since(t.bootReady).Seconds()), pmStatus, memory[0], memory[1], memory[2], memory[3], memory[4])
-		} else {
-			fmt.Printf("Framework control sample: phase=%s time_utc=%s after_boot_seconds=%d pid=%s pm=%s mem_total_kib=%s mem_available_kib=%s mem_free_kib=%s swap_total_kib=%s swap_free_kib=%s\n", phase, timeUTC, int(time.Since(t.bootReady).Seconds()), pid, pmStatus, memory[0], memory[1], memory[2], memory[3], memory[4])
-			if previousPID != "" && pid != previousPID {
-				t.pidChanges++
-				fmt.Printf("Framework system_server PID transition: phase=%s time_utc=%s previous_pid=%s current_pid=%s\n", phase, timeUTC, previousPID, pid)
-				snapshot := "framework-control-" + phase + "-pid-change"
-				t.captureLogcatSnapshot(snapshot)
-				t.classify(phase, snapshot+".log")
-			}
-			previousPID = pid
+		previousPID := t.lastPID
+		fmt.Printf("Framework control sample: phase=%s time_utc=%s after_boot_seconds=%d pid=%s pm=%s mem_total_kib=%s mem_available_kib=%s mem_free_kib=%s swap_total_kib=%s swap_free_kib=%s\n", phase, timeUTC, int(time.Since(t.bootReady).Seconds()), pid, pmStatus, memory[0], memory[1], memory[2], memory[3], memory[4])
+		if t.recordPID(pid) {
+			fmt.Printf("Framework system_server PID transition: phase=%s time_utc=%s previous_pid=%s current_pid=%s\n", phase, timeUTC, previousPID, pid)
+			snapshot := "framework-control-" + phase + "-pid-change"
+			t.captureLogcatSnapshot(snapshot)
+			t.classify(phase, snapshot+".log")
 		}
-		next = next.Add(5 * time.Second)
+		next = researchanr.SampleTime(t.bootReady, t.samples)
 	}
-	t.observationSeconds = int(time.Since(t.bootReady).Seconds())
-	if t.ctx.Err() != nil {
-		t.observationStatus = 130
+	elapsed := observationElapsed(started, time.Now(), t.deadline)
+	t.observationSeconds = int(elapsed.Seconds())
+	t.observationResult, t.observationStatus = observationOutcome(elapsed, parent.Err() != nil, transportLost)
+}
+
+func (t *trial) recordPID(pid string) bool {
+	if pid == "unavailable" {
+		t.pidUnavailable++
+		return false
+	}
+	changed := t.lastPID != "" && t.lastPID != pid
+	if changed {
+		t.pidChanges++
+	}
+	t.lastPID = pid
+	return changed
+}
+
+func observationElapsed(started, ended, deadline time.Time) time.Duration {
+	if deadline.Before(ended) {
+		ended = deadline
+	}
+	elapsed := ended.Sub(started)
+	if elapsed < 0 {
+		return 0
+	}
+	return min(elapsed, researchanr.ObservationWindow)
+}
+
+func observationOutcome(elapsed time.Duration, interrupted, transportLost bool) (string, int) {
+	switch {
+	case interrupted:
+		return "interrupted", 130
+	case transportLost:
+		return "transport_lost", 1
+	case elapsed >= researchanr.ObservationWindow:
+		return "completed", 0
+	default:
+		return "incomplete", 1
 	}
 }
 
@@ -829,8 +871,8 @@ func (t *trial) writeSummary() {
 	if t.trialStatus == 0 {
 		result = "completed"
 	}
-	text := fmt.Sprintf("# Standalone framework control trial\n\n- Result: `%s` (status `%d`)\n- Started (UTC): `%s`\n- Image: `%s` (revision `%s`)\n- Emulator: `%s`; Platform Tools: `%s`; SDK revision: `%s`\n- AVD profile: `%s`; configured display: `%s`\n- Guest build: `%s`; fingerprint: `%s`; ABI: `%s`; locale: `%s`; qemu: `%s`\n- Guest display: `%s`; density: `%s`\n- Guest page size: `%s`; expected: `%s`; match: `%s`\n- RAM: 4096 MB; data partition: 8192 MB; CPU: 4; GPU: swiftshader\n- Boot only: yes; APK installed: no; reboot: no; root: no\n- Samples: `%d`; PID changes: `%d`; PID unavailable: `%d`; PM probe failures: `%d`\n- Observation duration: `%d` seconds; logcat capture: `%s` (`%d` bytes)\n\n## Sanitized framework event classifications\n\n",
-		result, t.trialStatus, t.started.UTC().Format("2006-01-02T15:04:05Z"), t.cfg.image, t.imageRevision, t.emulatorVersion, t.adbVersion, t.sdkRevision, t.profile, t.avdDisplay, t.metadata.BuildID, t.metadata.Fingerprint, t.metadata.ABI, t.metadata.Locale, t.metadata.QEMU, t.metadata.Display, t.metadata.Density, t.pageSize, t.cfg.expectedPageSize, t.pageMatch, t.samples, t.pidChanges, t.pidUnavailable, t.pmFailures, t.observationSeconds, t.logcatStatus(), t.logcatBytes())
+	text := fmt.Sprintf("# Standalone framework control trial\n\n- Result: `%s` (status `%d`)\n- Started (UTC): `%s`\n- Image: `%s` (revision `%s`)\n- Emulator: `%s`; Platform Tools: `%s`; SDK revision: `%s`\n- AVD profile: `%s`; configured display: `%s`\n- Guest build: `%s`; fingerprint: `%s`; ABI: `%s`; locale: `%s`; qemu: `%s`\n- Guest display: `%s`; density: `%s`\n- Guest page size: `%s`; expected: `%s`; match: `%s`\n- RAM: 4096 MB; data partition: 8192 MB; CPU: 4; GPU: swiftshader\n- Boot only: yes; APK installed: no; reboot: no; root: no\n- Samples: `%d`; PID changes: `%d`; PID unavailable: `%d`; PM probe failures: `%d`\n- Observation status: %s\n- Observation duration: `%d` seconds; logcat capture: `%s` (`%d` bytes)\n\n## Sanitized framework event classifications\n\n",
+		result, t.trialStatus, t.started.UTC().Format("2006-01-02T15:04:05Z"), t.cfg.image, t.imageRevision, t.emulatorVersion, t.adbVersion, t.sdkRevision, t.profile, t.avdDisplay, t.metadata.BuildID, t.metadata.Fingerprint, t.metadata.ABI, t.metadata.Locale, t.metadata.QEMU, t.metadata.Display, t.metadata.Density, t.pageSize, t.cfg.expectedPageSize, t.pageMatch, t.samples, t.pidChanges, t.pidUnavailable, t.pmFailures, t.observationResult, t.observationSeconds, t.logcatStatus(), t.logcatBytes())
 	if len(t.classifications) == 0 {
 		text += "No classifier output was available.\n"
 	} else {

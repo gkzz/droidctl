@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -70,7 +71,7 @@ func waitForFrameworkReady(ctx context.Context, interval time.Duration, sample f
 var frameworkPID = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
 
 func verifyFrameworkTransport(parent context.Context, id uint64) error {
-	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	ctx, cancel := context.WithTimeout(parent, researchanr.ProbeTimeout)
 	defer cancel()
 	rows, err := queryResearchServer(ctx, "host:devices-l")
 	if err != nil {
@@ -107,7 +108,7 @@ type frameworkSample struct {
 
 func sampleFramework(ctx context.Context, id uint64, attempt int, evidence *json.Encoder) (frameworkSample, error) {
 	sample := frameworkSample{healthy: true, pmStatus: "not_attempted"}
-	for _, probe := range []struct {
+	probes := []struct {
 		name  string
 		args  []string
 		valid func(string) bool
@@ -117,14 +118,20 @@ func sampleFramework(ctx context.Context, id uint64, attempt int, evidence *json
 		{"pm", []string{"pm", "path", "android"}, func(s string) bool {
 			return strings.HasPrefix(s, "package:/") && len(s) > len("package:/")
 		}},
-	} {
-		if ctx.Err() != nil {
-			sample.healthy = false
-			return sample, ctx.Err()
-		}
-		observation := runFrameworkProbe(ctx, id, probe.args)
+	}
+	// Collect concurrently, then write evidence in a deterministic order.
+	results := make([]frameworkProbeEvidence, len(probes))
+	var workers sync.WaitGroup
+	for i, probe := range probes {
+		workers.Go(func() {
+			results[i] = runFrameworkProbe(ctx, id, probe.args)
+			results[i].ObservedAt = time.Now().UTC()
+		})
+	}
+	workers.Wait()
+	for i, probe := range probes {
+		observation := results[i]
 		observation.Attempt, observation.Probe = attempt, probe.name
-		observation.ObservedAt = time.Now().UTC()
 		if observation.Status == "ok" && !probe.valid(strings.TrimSpace(observation.Stdout)) {
 			observation.Status = "invalid_output"
 		}
@@ -145,7 +152,7 @@ func sampleFramework(ctx context.Context, id uint64, attempt int, evidence *json
 			sample.pidObservedAt = observation.ObservedAt
 		}
 	}
-	return sample, nil
+	return sample, ctx.Err()
 }
 
 type frameworkObservationCounts struct {
@@ -181,6 +188,7 @@ func (c frameworkObservationCounts) logLine() string {
 }
 
 type anrFrameworkMonitor struct {
+	observing      bool
 	emulator       *os.Process
 	transport      uint64
 	evidence       string
@@ -197,7 +205,11 @@ func (m *anrFrameworkMonitor) wait(parent context.Context) (frameworkReadiness, 
 		return frameworkReadiness{}, err
 	}
 	encoder := json.NewEncoder(log)
-	result, err := waitForFrameworkReady(ctx, 5*time.Second, func(ctx context.Context, attempt int) (string, bool, error) {
+	interval := researchanr.SampleInterval
+	if m.observing {
+		interval = 0
+	}
+	result, err := waitForFrameworkReady(ctx, interval, func(ctx context.Context, attempt int) (string, bool, error) {
 		sample, err := m.sample(ctx, "readiness", attempt, encoder)
 		return sample.pid, sample.healthy, err
 	})
@@ -212,7 +224,7 @@ func (m *anrFrameworkMonitor) observe(parent context.Context, deadline time.Time
 		return err
 	}
 	encoder := json.NewEncoder(log)
-	err = observeFramework(ctx, 5*time.Second, func(ctx context.Context, attempt int) error {
+	err = observeFramework(ctx, 0, func(ctx context.Context, attempt int) error {
 		_, err := m.sample(ctx, "boot-observe", attempt, encoder)
 		return err
 	})
@@ -242,6 +254,19 @@ func (m *anrFrameworkMonitor) openEvidence(name string) (*os.File, error) {
 }
 
 func (m *anrFrameworkMonitor) sample(ctx context.Context, kind string, attempt int, encoder *json.Encoder) (frameworkSample, error) {
+	if m.observing {
+		next := researchanr.SampleTime(m.bootReady, m.counts.samples)
+		timer := time.NewTimer(time.Until(next))
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return frameworkSample{}, ctx.Err()
+		case <-timer.C:
+		}
+		if !time.Now().Before(m.bootReady.Add(researchanr.ObservationWindow)) {
+			return frameworkSample{}, context.DeadlineExceeded
+		}
+	}
 	if err := m.emulator.Signal(syscall.Signal(0)); err != nil {
 		return frameworkSample{}, errors.New("owned Emulator process could not be verified")
 	}
@@ -318,7 +343,7 @@ func (m *anrFrameworkMonitor) capture(ctx context.Context, phase, mode string) {
 }
 
 func runFrameworkProbe(parent context.Context, id uint64, args []string) frameworkProbeEvidence {
-	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	ctx, cancel := context.WithTimeout(parent, researchanr.ProbeTimeout)
 	defer cancel()
 	var stdout, stderr managedStderr
 	command := exec.CommandContext(ctx, "adb", append([]string{"-t", strconv.FormatUint(id, 10), "shell"}, args...)...)

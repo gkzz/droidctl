@@ -7,7 +7,52 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/gkzz/droidctl/internal/researchanr"
 )
+
+func TestObservationOutcomeRequiresCompleteWindow(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		elapsed       time.Duration
+		interrupted   bool
+		transportLost bool
+		want          string
+		wantStatus    int
+	}{
+		{"completed", researchanr.ObservationWindow, false, false, "completed", 0},
+		{"incomplete", researchanr.ObservationWindow - time.Second, false, false, "incomplete", 1},
+		{"interrupted", 12 * time.Second, true, false, "interrupted", 130},
+		{"transport lost", 12 * time.Second, false, true, "transport_lost", 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, status := observationOutcome(test.elapsed, test.interrupted, test.transportLost)
+			if got != test.want || status != test.wantStatus {
+				t.Fatalf("observationOutcome() = (%q, %d), want (%q, %d)", got, status, test.want, test.wantStatus)
+			}
+		})
+	}
+}
+
+func TestObservationElapsedStopsAtDeadlineAndWindow(t *testing.T) {
+	started := time.Unix(100, 0)
+	for _, test := range []struct {
+		name     string
+		ended    time.Time
+		deadline time.Time
+		want     time.Duration
+	}{
+		{"deadline before window", started.Add(119 * time.Second), started.Add(118 * time.Second), 118 * time.Second},
+		{"window cap", started.Add(125 * time.Second), started.Add(130 * time.Second), researchanr.ObservationWindow},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := observationElapsed(started, test.ended, test.deadline); got != test.want {
+				t.Fatalf("observationElapsed() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
 
 func TestReadDeviceTransportRequiresOnlyExpectedOnlineDevice(t *testing.T) {
 	for _, test := range []struct {
@@ -131,5 +176,23 @@ func TestParseGuestMetadataDoesNotPublishInvalidValues(t *testing.T) {
 	got := parseGuestMetadata(strings.NewReader("BUILD_ID_BEGIN\nprivate value\nBUILD_ID_END\nPAGE_BEGIN\n12\nPAGE_END\n"))
 	if got.BuildID != "unavailable" || got.PageSize != "unavailable" {
 		t.Fatalf("invalid metadata was accepted: %+v", got)
+	}
+}
+
+func TestObservationRetainsPIDAcrossMissingSample(t *testing.T) {
+	var control trial
+	for _, pid := range []string{"42", "unavailable", "43"} {
+		control.recordPID(pid)
+	}
+	if control.pidChanges != 1 || control.pidUnavailable != 1 || control.lastPID != "43" {
+		t.Fatalf("changes=%d unavailable=%d last=%s", control.pidChanges, control.pidUnavailable, control.lastPID)
+	}
+}
+
+func TestObservationDeadlineBeforeStart(t *testing.T) {
+	control := trial{ctx: t.Context(), bootReady: time.Now(), deadline: time.Now()}
+	control.observeFramework()
+	if control.observationResult != "incomplete" || control.observationStatus == 0 {
+		t.Fatalf("unexpected observation: %s (%d)", control.observationResult, control.observationStatus)
 	}
 }

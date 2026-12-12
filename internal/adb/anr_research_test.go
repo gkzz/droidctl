@@ -183,7 +183,7 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 		}
 		rebootStatus = "verified (boot ID changed)"
 	}
-	monitor = anrFrameworkMonitor{emulator: emulator.Process, transport: id, evidence: evidence, bootReady: bootReady, snapshotRecent: logs.snapshotRecent}
+	monitor = anrFrameworkMonitor{observing: observeFramework, emulator: emulator.Process, transport: id, evidence: evidence, bootReady: bootReady, snapshotRecent: logs.snapshotRecent}
 	var readinessErr error
 	if waitForFramework {
 		started := time.Now()
@@ -193,7 +193,7 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 	}
 	t.Log(frameworkStats.logLine(frameworkStatus, frameworkWait))
 	if observeFramework && (readinessErr == nil || errors.Is(readinessErr, context.DeadlineExceeded)) && ctx.Err() == nil {
-		const observationWindow = 120 * time.Second
+		const observationWindow = researchanr.ObservationWindow
 		err := monitor.observe(ctx, bootReady.Add(observationWindow))
 		observationStatus = "complete"
 		observedFor = min(time.Since(bootReady), observationWindow)
