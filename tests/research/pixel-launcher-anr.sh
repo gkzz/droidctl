@@ -69,31 +69,412 @@ trap 'if [[ -n "$flow_workspace" && "$keep_workspace" == 0 ]]; then rm -rf -- "$
 
 target || { echo 'Dedicated AVD transport verification failed before setup.' >&2; exit 1; }
 device=(adb -t "$transport")
-configuration=$(timeout --foreground 15s "${device[@]}" shell am get-config | sed -n '/^config: /p')
+
+capture_probe() {
+  local deadline=$1 stdout=$2 stderr=$3 remaining
+  shift 3
+  remaining=$((deadline - SECONDS - 1))
+  (( remaining > 0 )) || return 124
+  if (( remaining > 3 )); then
+    remaining=3
+  fi
+  { (ulimit -f 1024 && timeout --foreground -k 1s "${remaining}s" "${device[@]}" "$@") \
+    >"$stdout" 2>"$stderr"; } 2>/dev/null
+}
+
+capture_framework_probe() {
+  local deadline=$1 probe=$2
+  shift 2
+  capture_probe "$deadline" "$evidence/framework-$probe.log" "$evidence/framework-$probe.stderr.log" "$@"
+}
+
+initial_server_pid=
+last_server_pid=
+record_server_pid() {
+  local phase=$1 deadline=$2 pid state=unavailable previous_state=unavailable
+  if capture_framework_probe "$deadline" "$phase-system-server" shell pidof system_server &&
+    pid=$(tr -d '\r' <"$evidence/framework-$phase-system-server.log") && [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
+    if [[ "$phase" == boot_ready ]]; then
+      initial_server_pid=$pid
+    fi
+    if [[ -n "$initial_server_pid" ]]; then
+      state=unchanged
+      [[ "$pid" == "$initial_server_pid" ]] || state=changed
+    fi
+    if [[ -n "$last_server_pid" ]]; then
+      previous_state=unchanged
+      [[ "$pid" == "$last_server_pid" ]] || previous_state=changed
+    fi
+    last_server_pid=$pid
+    printf 'System server: phase=%s pid_state=%s previous_pid_state=%s\n' "$phase" "$state" "$previous_state" >&2
+    return 0
+  fi
+  printf 'System server: phase=%s pid_state=%s previous_pid_state=%s\n' "$phase" "$state" "$previous_state" >&2
+  return 1
+}
+
+record_framework_state() {
+  local phase=$1 deadline=$((SECONDS + 25))
+  if ! target 2>/dev/null; then
+    printf 'Framework after %s: transport=unavailable\n' "$phase" >&2
+    printf 'System server: phase=%s pid_state=unavailable previous_pid_state=unavailable\n' "$phase" >&2
+    record_guest_state "$phase" "$deadline" false
+    return
+  fi
+
+  local base="framework-$phase"
+  local boot=unavailable server=unavailable pm=unavailable recheck=unavailable
+  local memory=unavailable crash=unavailable window_recheck=unavailable service wm_exit
+  local -A services=([activity]=unavailable [package]=unavailable [window]=unavailable)
+  if record_server_pid "$phase" "$deadline"; then
+    server=observed
+  fi
+  record_guest_state "$phase" "$deadline" true
+  if capture_framework_probe "$deadline" "$phase-boot" shell getprop sys.boot_completed &&
+    grep -Fxq 1 "$evidence/$base-boot.log"; then
+    boot=yes
+  fi
+  for service in activity package window; do
+    if capture_framework_probe "$deadline" "$phase-$service" shell service check "$service"; then
+      if grep -Fxq "Service $service: found" "$evidence/$base-$service.log"; then
+        services[$service]=found
+      elif grep -Fxq "Service $service: not found" "$evidence/$base-$service.log"; then
+        services[$service]=not_found
+      fi
+    fi
+  done
+  if capture_framework_probe "$deadline" "$phase-pm" shell pm path android && grep -q '^package:/' "$evidence/$base-pm.log"; then
+    pm=responded
+  fi
+  if capture_framework_probe "$deadline" "$phase-am-recheck" shell am get-config && grep -q '^config: ' "$evidence/$base-am-recheck.log"; then
+    recheck=responded
+  fi
+  if capture_framework_probe "$deadline" "$phase-wm-recheck" shell wm size; then
+    if grep -Eq '^(Physical|Override) size: [0-9]+x[0-9]+' "$evidence/$base-wm-recheck.log"; then
+      window_recheck=responded
+    fi
+  else
+    wm_exit=$?
+    case "$wm_exit" in
+      124) window_recheck=timeout ;;
+      *) window_recheck="exit_$wm_exit" ;;
+    esac
+  fi
+  if capture_framework_probe "$deadline" "$phase-memory" shell cat /proc/meminfo && grep -q '^MemTotal:' "$evidence/$base-memory.log"; then
+    memory=captured
+  fi
+  if capture_framework_probe "$deadline" "$phase-crash" logcat -b crash -d -t 200; then
+    crash=no_marker
+    if grep -Eq 'FATAL EXCEPTION IN SYSTEM PROCESS|Process: system_server([,[:space:]]|$)' "$evidence/$base-crash.log"; then
+      crash=system_server_marker
+    fi
+  fi
+  printf 'Framework after %s: boot_completed=%s system_server=%s activity=%s package=%s pm_path=%s am_recheck=%s memory=%s crash=%s window=%s wm_recheck=%s\n' \
+    "$phase" "$boot" "$server" "${services[activity]}" "${services[package]}" "$pm" "$recheck" "$memory" "$crash" "${services[window]}" "$window_recheck" >&2
+
+  local system_markers='unavailable unavailable unavailable unavailable unavailable unavailable unavailable unavailable'
+  if capture_framework_probe "$deadline" "$phase-system" logcat -b system -d -t 300 -v brief; then
+    system_markers=$(LC_ALL=C awk '
+      /^[WEF]\// {
+        if (/system_server|FATAL EXCEPTION IN SYSTEM PROCESS/) server = 1
+        if (/^[WEF]\/PackageInstaller(Session)?[ (]/) installer = 1
+        if (/^[WEF]\/installd[ (]/) installd = 1
+        line = tolower($0)
+        if (line ~ /no space left on device|not enough (free )?space|insufficient storage|enospc/) storage = 1
+        if (line ~ /outofmemoryerror|out of memory|oom.kill/) oom = 1
+        if (line ~ /^[wef]\/(lmkd|lowmemorykiller)[ (]/) lmkd = 1
+        if (line ~ /^[wef]\/watchdog[ (]|watchdog.*(blocked|kill|timeout)/) watchdog = 1
+        if (line ~ /deadobjectexception|dead_object|binder.*(broken pipe|has died|failed)/) binder = 1
+      }
+      /^[IWEF]\/(lmkd|lowmemorykiller)[ (]/ && tolower($0) ~ /kill|pressure|oom/ { lmkd = 1 }
+      function observed(marker) { return marker ? "present" : "unobserved" }
+      END { print observed(server), observed(installer), observed(installd), observed(storage),
+                  observed(oom), observed(lmkd), observed(watchdog), observed(binder) }
+    ' "$evidence/$base-system.log" 2>/dev/null) ||
+      system_markers='unavailable unavailable unavailable unavailable unavailable unavailable unavailable unavailable'
+  fi
+  local system_server package_installer installd storage oom lmkd watchdog binder
+  read -r system_server package_installer installd storage oom lmkd watchdog binder <<< "$system_markers"
+  printf 'System log after %s: system_server=%s package_installer=%s installd=%s storage=%s oom=%s lmkd=%s watchdog=%s binder=%s\n' \
+    "$phase" "$system_server" "$package_installer" "$installd" "$storage" "$oom" "$lmkd" "$watchdog" "$binder" >&2
+}
+
+record_guest_state() {
+  local phase=$1 deadline=$2 have_transport=$3 prefix=install label='install failure'
+  local df_exit=unavailable df_state=transport_unavailable available=unavailable
+  local source=unavailable page_size=unavailable
+  if [[ "$phase" == metadata_failure ]]; then
+    prefix=metadata
+    label='metadata failure'
+  fi
+  local df_out="$evidence/$prefix-data-df.stdout.log"
+  if [[ "$have_transport" == true ]]; then
+    if capture_probe "$deadline" "$df_out" "$evidence/$prefix-data-df.stderr.log" shell df -k /data; then
+      df_exit=0
+      df_state=parse_failed
+      if available=$(LC_ALL=C awk '
+        NR == 1 { header = /Available/; next }
+        header && NF >= 5 && $(NF-2) ~ /^[0-9]+$/ && $(NF-1) ~ /^[0-9]+%$/ && $NF ~ /^\// { print $(NF-2) }
+      ' "$df_out" 2>/dev/null) && [[ "$available" =~ ^[0-9]+$ ]]; then
+        source=df
+        df_state=parsed
+      fi
+    else
+      df_exit=$?
+      df_state=command_failed
+      if (( df_exit == 124 )); then
+        df_state=timeout
+      fi
+    fi
+
+    if [[ "$df_state" != parsed ]]; then
+      if capture_framework_probe "$deadline" "$phase-data-stat" shell stat -f -c %a:%S /data &&
+        available=$(LC_ALL=C awk -F: '
+          /^[0-9]+:[0-9]+[[:space:]]*$/ && $2 > 0 { printf "%.0f\n", int($1 * $2 / 1024) }
+        ' "$evidence/framework-$phase-data-stat.log" 2>/dev/null) && [[ "$available" =~ ^[0-9]+$ ]]; then
+        source=stat
+      else
+        available=unavailable
+      fi
+    fi
+    if ! capture_framework_probe "$deadline" "$phase-page-size" shell getconf PAGE_SIZE ||
+      ! page_size=$(tr -d '\r' <"$evidence/framework-$phase-page-size.log") ||
+      [[ ! "$page_size" =~ ^[0-9]+$ ]]; then
+      page_size=unavailable
+    fi
+  fi
+  printf 'Guest after %s: data_df_exit=%s data_df_state=%s data_available_kib=%s data_source=%s page_size=%s\n' \
+    "$label" "$df_exit" "$df_state" "$available" "$source" "$page_size" >&2
+}
+
+metadata_successes=0
+metadata_failures=0
+metadata_first_failure=none
+metadata_binder_error=none
+collect_metadata() {
+  local probe=$1 exit_code label=unclassified started
+  shift
+  local stdout="$evidence/metadata-$probe.stdout.log" stderr="$evidence/metadata-$probe.stderr.log"
+  if capture_probe "$metadata_deadline" "$stdout" "$stderr" shell "$@"; then
+    metadata_successes=$((metadata_successes + 1))
+    metadata_result=$(<"$stdout")
+    printf 'metadata_probe=%s state=ok exit=0 binder_error=none\n' "$probe" >&2
+    return
+  else
+    exit_code=$?
+  fi
+  metadata_result=unavailable
+  metadata_failures=$((metadata_failures + 1))
+  if grep -Eiq 'cmd: Failure calling service activity:.*Broken pipe' "$stdout" "$stderr" 2>/dev/null; then
+    label=activity_binder_error
+  elif grep -Eiq 'cmd: Failure calling service window:.*Broken pipe' "$stdout" "$stderr" 2>/dev/null; then
+    label=window_binder_error
+  elif grep -Eiq 'DEAD_OBJECT|DeadObjectException' "$stdout" "$stderr" 2>/dev/null; then
+    label=binder_dead_object_reported
+  fi
+  if [[ "$metadata_binder_error" == none || "$metadata_binder_error" == unclassified ]]; then
+    metadata_binder_error=$label
+  fi
+  printf 'Android metadata probe failed (probe=%s, exit=%s).\n' "$probe" "$exit_code" >&2
+  printf 'metadata_probe=%s state=unavailable exit=%s binder_error=%s\n' "$probe" "$exit_code" "$label" >&2
+  if (( metadata_failures == 1 )); then
+    metadata_first_failure=$probe
+    started=$SECONDS
+    record_framework_state metadata_failure || true
+    metadata_deadline=$((metadata_deadline + SECONDS - started))
+  fi
+}
+
+record_server_pid boot_ready "$((SECONDS + 4))" || true
+metadata_deadline=$((SECONDS + 20))
+collect_metadata am_get_config am get-config
+configuration=$metadata_result
+if [[ "$configuration" != unavailable ]]; then
+  configuration=$(sed -n '/^config: /p' <<< "$configuration")
+fi
 {
   date -u +%FT%TZ
   for property in ro.build.fingerprint ro.build.id ro.product.locale persist.sys.locale; do
-    printf '%s=' "$property"
-    timeout --foreground 15s "${device[@]}" shell getprop "$property"
+    collect_metadata "getprop_$property" getprop "$property"
+    printf '%s=%s\n' "$property" "$metadata_result"
   done
   printf 'Effective Android resource configuration: %s\n' "${configuration:-unknown}"
-  timeout --foreground 15s "${device[@]}" shell wm size
-  timeout --foreground 15s "${device[@]}" shell wm density
+  collect_metadata wm_size wm size
+  if [[ "$metadata_result" == unavailable ]]; then
+    printf 'Display size: unavailable\n'
+  else
+    printf '%s\n' "$metadata_result"
+  fi
+  collect_metadata wm_density wm density
+  if [[ "$metadata_result" == unavailable ]]; then
+    printf 'Display density: unavailable\n'
+  else
+    printf '%s\n' "$metadata_result"
+  fi
 } > "$evidence/environment.txt"
 # Keep the fixed set of Android comparison metadata in the job log.
 cat -- "$evidence/environment.txt"
+metadata_status=complete
+if (( metadata_successes == 0 )); then
+  metadata_status=unavailable
+elif (( metadata_failures > 0 )); then
+  metadata_status=partial
+fi
+printf '%s\n' "$metadata_status" > "$evidence/metadata-status"
+printf 'metadata_status=%s metadata_failure_count=%s metadata_first_failure=%s metadata_binder_error=%s\n' \
+  "$metadata_status" "$metadata_failures" "$metadata_first_failure" "$metadata_binder_error"
 
 cd "$checkout"
 export MISE_CONFIG_FILE="$checkout/.config/mise/config.toml"
 export ANDROID_VERSION=17 E2E_LOCALE=en E2E_FLOW=unicode E2E_REQUIRE_SCREENSHOT_BASELINE=true
 export MAESTRO_HOST=127.0.0.1
 unset E2E_SCREENSHOT_BASELINE
-[[ ! -e local/android.env ]] &&
-  (ulimit -f 32768 && timeout --foreground -k 5s 3m make install-android-apps) > "$evidence/install.log" 2>&1 || {
-    status=$?
-    echo 'APK installation failed.' >&2
-    exit "$status"
-  }
+if [[ -e local/android.env || -L local/android.env ]]; then
+  echo 'APK installation blocked by local/android.env.' >&2
+  exit 1
+fi
+apk=e2e/apps/demo_app.apk
+if [[ ! -f "$apk" || ! -s "$apk" || ! -r "$apk" ]]; then
+  echo 'APK installation blocked: demo_app.apk is missing, empty, or unreadable.' >&2
+  exit 1
+fi
+target 2>/dev/null || { echo 'Dedicated AVD transport verification failed before installation.' >&2; exit 1; }
+record_server_pid before_install "$((SECONDS + 4))" || true
+target 2>/dev/null || { echo 'Dedicated AVD transport verification failed before installation.' >&2; exit 1; }
+install_log="$evidence/install.log"
+install_started=${EPOCHREALTIME/./}
+boot_ready_ms=${DROIDCTL_ANR_BOOT_READY_MS:-}
+boot_to_install_ms=unavailable
+if [[ "$boot_ready_ms" =~ ^[1-9][0-9]{0,15}$ ]] && (( install_started / 1000 >= boot_ready_ms )); then
+  boot_to_install_ms=$((install_started / 1000 - boot_ready_ms))
+fi
+printf 'APK install timing: boot_to_install_ms=%s\n' "$boot_to_install_ms"
+if (ulimit -f 32768 && timeout --foreground -k 5s 3m "${device[@]}" install -r "$apk") > "$install_log" 2>&1; then
+  printf 'succeeded\n' > "$evidence/apk-install-status"
+  echo 'APK installation completed.'
+else
+  status=$?
+  printf 'failed\n' > "$evidence/apk-install-status" || true
+  elapsed_ms=$(( (${EPOCHREALTIME/./} - install_started) / 1000 ))
+  if (( elapsed_ms < 0 )); then
+    elapsed_ms=unavailable
+  fi
+  record_framework_state install_failure || true
+
+  log_state=unavailable
+  fields='unknown unobserved unknown unclassified unknown unknown unknown unknown unknown'
+  if [[ -f "$install_log" && -r "$install_log" ]]; then
+    if [[ -s "$install_log" ]]; then
+      # Emit fixed labels. The original messages can contain paths and package data.
+      if classified=$(LC_ALL=C awk '
+        BEGIN {
+          mode = "unknown"; pm = "unobserved"; code = "unknown"; first = "unclassified"
+          exception = cause = operation = stage = detail = "unknown"
+          operations["install"] = "install"
+          operations["install-create"] = "install_create"
+          operations["install-write"] = "install_write"
+          operations["install-commit"] = "install_commit"
+          classes["java.io.IOException"] = "io"
+          classes["java.lang.IllegalArgumentException"] = "illegal_argument"
+          classes["java.lang.IllegalStateException"] = "illegal_state"
+          classes["java.lang.SecurityException"] = "security"
+          classes["java.lang.NullPointerException"] = "null_pointer"
+          classes["java.lang.UnsupportedOperationException"] = "unsupported_operation"
+          classes["android.os.DeadObjectException"] = "dead_object"
+          classes["android.os.ParcelableException"] = "parcelable"
+          classes["android.os.RemoteException"] = "remote"
+          classes["android.os.ServiceSpecificException"] = "service_specific"
+        }
+        function remember(label) { if (first == "unclassified") first = label }
+        function read_exception(payload, name, label, from_cause) {
+          from_cause = payload ~ /^[[:space:]]*Caused by: /
+          sub(/^[[:space:]]*(Caused by: )?/, "", payload)
+          while (match(payload, /^([a-zA-Z0-9_$]+\.)+[a-zA-Z0-9_$]*(Exception|Error)(:|$)/)) {
+            name = substr(payload, 1, RLENGTH)
+            payload = substr(payload, RLENGTH + 1)
+            sub(/:$/, "", name)
+            sub(/^[[:space:]]+/, "", payload)
+            label = name in classes ? classes[name] : "unknown"
+            if (from_cause || exception_seen) {
+              if (label != "unknown") cause = label
+            } else {
+              exception = label
+              exception_seen = 1
+            }
+          }
+        }
+        { sub(/\r$/, ""); line = tolower($0) }
+        /^Performing Streamed Install$/ { mode = "streamed" }
+        /^Performing Push Install$/ { mode = "push" }
+        /^Performing Incremental Install$/ { mode = "incremental" }
+        /^Success$/ { pm = "success"; code = "unknown" }
+        line ~ /broken pipe/ { remember("broken_pipe") }
+        line ~ /connection reset by peer/ { remember("connection_reset") }
+        line ~ /no space left on device|enospc/ { remember("no_space") }
+        line ~ /connect error for (write|create)|failed to connect/ { remember("adb_connect_error") }
+        line ~ /copy_to_file|failed to (copy|write)/ { remember("adb_copy_failed") }
+        line ~ /failed to (read|open|stat)/ { remember("adb_read_failed") }
+        line ~ /device offline/ { remember("device_offline") }
+        line ~ /^adb: .*device.*not found/ { remember("device_not_found") }
+        line ~ /can.t find service: package/ { remember("pm_service_unavailable") }
+        /Exception occurred while executing/ {
+          pm = "exception"
+          code = "unknown"
+          remember("pm_exception")
+          if (match($0, /Exception occurred while executing \047[a-z-]+\047:/)) {
+            name = substr($0, RSTART + length("Exception occurred while executing \047"), RLENGTH - length("Exception occurred while executing \047") - 2)
+            operation = name in operations ? operations[name] : "unknown"
+          }
+        }
+        pm == "exception" {
+          read_exception($0)
+          if (stage == "unknown" && /^[[:space:]]*at com\.android\.server\.pm\./) {
+            if (/\.(runInstallCreate|doCreateSession|createSessionInternal)\(|PackageInstallerService\.createSession\(/) stage = "create_session"
+            else if (/\.(runInstallWrite|doWriteSplit)\(/) stage = "write_split"
+            else if (/\.(runInstallCommit|doCommitSession)\(/) stage = "commit_session"
+          }
+          if (detail == "unknown") {
+            if (line ~ /not enough (free )?space|insufficient storage|no space left on device|enospc/) detail = "no_space"
+            else if (line ~ /permission denied|does not have permission|neither user .* nor current process/) detail = "permission_denied"
+            else if (line ~ /deadobjectexception|dead_object|binder has died/) detail = "binder_dead_object"
+            else if (line ~ /broken pipe/) detail = "broken_pipe"
+            else if (line ~ /can.t find service: package/) detail = "package_service_unavailable"
+          }
+        }
+        /^(adb: .*: )?Failure \[/ {
+          pm = "failure"
+          code = "unknown"
+          if (match($0, /Failure \[(INSTALL_FAILED_(INSUFFICIENT_STORAGE|INVALID_APK|NO_MATCHING_ABIS|OLDER_SDK|UPDATE_INCOMPATIBLE|USER_RESTRICTED|VERSION_DOWNGRADE|INTERNAL_ERROR|DEXOPT|TEST_ONLY|CPU_ABI_INCOMPATIBLE)|INSTALL_PARSE_FAILED_NO_CERTIFICATES)[:\]]/)) {
+            code = substr($0, RSTART + length("Failure ["), RLENGTH - length("Failure [") - 1)
+            remember(code)
+          } else {
+            remember("pm_failure_other")
+          }
+        }
+        END { print mode, pm, code, first, exception, cause, operation, stage, detail }
+      ' "$install_log" 2>/dev/null); then
+        fields=$classified
+        log_state=nonempty
+      fi
+    else
+      log_state=empty
+    fi
+  fi
+  read -r mode pm_response pm_code first_error exception cause operation stage detail <<< "$fields"
+  reason=$first_error
+  if (( status == 124 )); then
+    reason=timeout
+  fi
+  printf 'APK installation failed (adb install, exit=%s, reason=%s).\n' "$status" "$reason" >&2
+  printf 'APK install evidence: elapsed_ms=%s mode=%s pm_response=%s pm_code=%s log_state=%s first_error=%s\n' \
+    "$elapsed_ms" "$mode" "$pm_response" "$pm_code" "$log_state" "$first_error" >&2
+  if [[ "$pm_response" == exception ]]; then
+    printf 'Package Manager exception: pm_operation=%s pm_exception_class=%s pm_install_stage=%s pm_cause=%s pm_cause_class=%s\n' \
+      "$operation" "$exception" "$stage" "$detail" "$cause" >&2
+  fi
+
+  exit "$status"
+fi
 version=$(timeout --foreground -k 2s 30s mise exec --locked maestro -- maestro --version 2>"$evidence/maestro-version.log") &&
   [[ "$version" =~ (^|[[:space:]])2\.12\.1($|[[:space:]]) ]] || {
     status=$?

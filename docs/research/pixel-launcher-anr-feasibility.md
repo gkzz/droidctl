@@ -65,8 +65,32 @@ It checks whether the SDK lists `pixel_9` and records any fallback to the defaul
 The research ADB server uses loopback port 5037 so Maestro can discover the dedicated emulator.
 
 The job builds the incident checkout's demo app and runs its original Unicode task once with Maestro 2.12.1.
+Before launching the emulator, the job checks the built APK for 16 KB ZIP and x86-64 ELF load alignment.
+The alignment results are diagnostic and the job continues to the install attempt.
 The job log retains the Android build fingerprint and ID, locale properties, display size and density, and effective resource configuration from `am get-config`.
+Metadata probes record a command's exit status and mark a failed value as `unavailable`. The trial continues collecting the other values.
+Each probe stores stdout and stderr separately in private evidence. The job logs fixed labels for recognized ActivityManager and WindowManager Binder errors.
+The trial records metadata completeness, the failure count, and the first failed probe separately from the install and Maestro outcomes.
+The first metadata failure and an install failure each trigger a diagnostic snapshot on the original transport.
+The snapshot probes the boot property, `system_server`, the activity, window, and package services, and the Package Manager response.
+It rechecks `am get-config` and `wm size` once and captures memory information, storage, and bounded system and crash log output.
+The job reports fixed log markers for framework, storage, memory pressure, and Binder errors.
+The trial compares the private `system_server` PID observations at boot readiness, the first metadata failure, before installation, and after an install failure.
+The metadata probes share a 20-second budget. Each failure snapshot has a separate 25-second budget and stores raw output by phase.
+Individual probes have time and output limits. A failure snapshot can delay installation, and the job reports elapsed time from boot readiness to installation.
+A crash marker can come from an earlier event.
 Fixed log messages identify APK installation, Maestro version verification, and AVD transport verification failures before the flow starts.
+The trial checks that `e2e/apps/demo_app.apk` is nonempty and readable.
+It rechecks the original transport immediately before running `adb install -r` with that transport ID.
+On an APK install failure, the job logs the exit status, elapsed time, and fixed labels for observed install and Package Manager output.
+For a Package Manager exception, the job reports the header operation, the session stage shown by stack frames, and recognized exception and cause labels.
+The first error is `unclassified` when no known pattern matches. The full output stays in the private `install.log`.
+After an install failure, the job rechecks the transport and records the exit status and parse result of `df -k /data`.
+The free space probe falls back to filesystem block counts when `df` cannot report a value. The raw `df` output stays private.
+The job records the page size, repeats the framework probes, and reports fixed markers from the bounded system log.
+These observations describe the guest after the attempted install.
+The Package Manager probe records `responded` when `pm path android` returns a package path.
+The trial returns the original install exit status.
 The flow receives `E2E_LOCALE=en`. Android keeps the fresh image's default locale, which may differ from the historical locale.
 The workflow uses the runner's JDK 17 and current SDK packages. Treat image revision, Emulator build, hardware profile, and locale differences as comparison conditions.
 
@@ -74,7 +98,8 @@ The workflow has a 45-minute ceiling. The Go trial stops after 25 minutes and re
 Setup, boot, Maestro, and ADB evidence capture also have individual time limits.
 The Go trial owns the ADB server and emulator process groups and stops them during test cleanup, including test failures.
 The shell runner bounds Maestro and each ADB capture, preserves the first Maestro exit code, and continues collecting after a flow failure.
-The GitHub Step Summary contains only a privacy-safe trial result and fixed status labels.
+The GitHub Step Summary includes metadata completeness, APK installation status, the Maestro exit code, and evidence availability.
+The trial records ANR assessment as `not assessed` because the collected evidence requires review.
 GitHub-hosted runner storage is temporary. Raw captures and Maestro debug artifacts disappear when the job ends.
 If ANR appears only in CI, its details cannot be recovered from that run. Use the local procedure below to save raw evidence.
 
