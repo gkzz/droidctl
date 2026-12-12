@@ -2,6 +2,21 @@ name: Pixel Launcher ANR research
 
 on:
   workflow_dispatch:
+    inputs:
+      boot_only:
+        description: Check emulator readiness without building the app or running Maestro
+        type: boolean
+        default: false
+      boot_trial:
+        description: Launch configuration (A is the transport experiment baseline)
+        type: choice
+        default: A
+        options:
+          - A
+          - B
+          - C
+          - D
+          - E
 
 permissions:
   contents: read
@@ -13,11 +28,14 @@ jobs:
     env:
       IMAGE: system-images;android-37.0;google_apis_ps16k;x86_64
       DROIDCTL_ANR_AVD: droidctl-pixel-launcher-anr
+      DROIDCTL_ANR_BOOT_ONLY: ${{ inputs.boot_only }}
+      DROIDCTL_ANR_BOOT_TRIAL: ${{ inputs.boot_trial }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
+        if: ${{ !inputs.boot_only }}
         with:
           repository: gkzz/maestro-playground
           ref: 2798268c9468b14be320d7a1126c7cee7eaf3bc3
@@ -47,6 +65,7 @@ jobs:
           allow-default-profile: "true"
           install-sdk: "true"
       - name: Prepare the incident app and Maestro
+        if: ${{ !inputs.boot_only }}
         working-directory: maestro-incident
         timeout-minutes: 16
         run: |
@@ -62,14 +81,23 @@ jobs:
           mise install --locked maestro
           bash setup/flutter-install.sh
           make build-demo-app
-      - name: Observe the first Unicode flow attempt
+      - name: Record host capacity before boot
+        run: |
+          awk '/^MemAvailable:/ { printf "Host available memory: %s KiB\n", $2 }' /proc/meminfo
+          printf 'Available disk space on AVD filesystem (KiB): '
+          df -k --output=avail "$ANDROID_AVD_HOME" | awk 'NR == 2 { print $1 }'
+      - name: Run the emulator boot and optional Unicode trial
         env:
           DROIDCTL_MAESTRO_CHECKOUT: ${{ github.workspace }}/maestro-incident
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          trial_timeout=27m
+          if [[ "$DROIDCTL_ANR_BOOT_ONLY" == true ]]; then
+            trial_timeout=12m
+          fi
           status=0
           mise exec -- go test ./internal/adb \
-            -run '^TestPixelLauncherANRTrial$' -count=1 -v -timeout 27m || status=$?
+            -run '^TestPixelLauncherANRTrial$' -count=1 -v -timeout "$trial_timeout" || status=$?
           if [[ -f "$DROIDCTL_ANR_EVIDENCE/maestro-exit-code" ]]; then
             read -r flow_status < "$DROIDCTL_ANR_EVIDENCE/maestro-exit-code"
             if (( flow_status != 0 )); then

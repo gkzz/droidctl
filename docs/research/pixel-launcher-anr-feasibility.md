@@ -78,6 +78,35 @@ The GitHub Step Summary contains only a privacy-safe trial result and fixed stat
 GitHub-hosted runner storage is temporary. Raw captures and Maestro debug artifacts disappear when the job ends.
 If ANR appears only in CI, its details cannot be recovered from that run. Use the local procedure below to save raw evidence.
 
+### Boot timeout investigation
+
+The run at `ff77390` saw `emulator-5554 offline` and reached the 10-minute boot deadline before APK installation.
+The GPU backend, CPU and RAM allocation, and data wipe are comparison variables. The cause remains open.
+
+Select `boot_only` to skip the incident checkout, APK build, and Maestro setup.
+Both modes use the same boot gate. The owned transport must report `device` and return `sys.boot_completed=1`.
+An observed `offline` transition is evidence. A poll can miss it if Android connects between samples.
+A boot-only run ends after readiness and cleanup. A normal run proceeds to the Unicode flow.
+
+Use one `boot_trial` per dispatch. Start with A, then select comparisons based on the result.
+
+| Trial | GPU | CPU and RAM | Wipe data | Other flags |
+| --- | --- | --- | --- | --- |
+| A (default) | `swiftshader_indirect` | 4 cores, 2048 MB | No | |
+| B | `swiftshader` | 4 cores, 2048 MB | No | |
+| C | `swiftshader` | 4 cores, 2048 MB | Yes | |
+| D | `swiftshader` | AVD defaults | Yes | |
+| E | `swiftshader` | AVD defaults | Yes | `-camera-back emulated -no-metrics` |
+
+A uses the launch flags from the successful transport experiment. The ANR workflow keeps its own AVD profile selection and uses a fresh AVD per dispatch.
+Compare the logged profile and SDK versions across dispatches before attributing a result to a flag.
+Android [deprecated `swiftshader_indirect`](https://developer.android.com/studio/run/emulator-acceleration) in 36.4.9. A uses it as a temporary research control.
+
+Before launch, the job records available host memory and disk capacity.
+On a failure, the Go log reports the final observed transport and boot property status when the readiness wait times out.
+It also reports fixed diagnostic labels from error-level lines in the bounded child output tail.
+Raw child output stays out of the job log and summary.
+
 ### Local reproduction and raw evidence
 
 Use a dedicated Linux x86-64 host with KVM, the Android SDK image, and the pinned incident checkout.
@@ -97,7 +126,11 @@ DROIDCTL_ANR_EVIDENCE=/absolute/private/path/to/new-evidence \
   mise exec -- go test ./internal/adb -run '^TestPixelLauncherANRTrial$' -count=1 -v -timeout 27m
 ```
 
-No device trial has run with this workflow yet. The observed dialog XML, sanitized fixtures, and manual dismissal results remain pending.
+For a local boot-only trial, set `DROIDCTL_ANR_BOOT_ONLY=true` and omit `DROIDCTL_MAESTRO_CHECKOUT`.
+Set `DROIDCTL_ANR_BOOT_TRIAL` to select A through E. An unset value selects A.
+Use a fresh dedicated AVD for each comparison, including trials that wipe its data.
+
+Device verification for these changes is pending. The observed dialog XML, sanitized fixtures, and manual dismissal results also remain pending.
 
 ## Local reproduction procedure
 

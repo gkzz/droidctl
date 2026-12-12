@@ -70,6 +70,6 @@ runs:
         "$cmdline_bin/avdmanager" "${args[@]}" <<< no
         config="$ANDROID_AVD_HOME/$AVD_NAME.avd/config.ini"
         if [[ -n "$PROFILE" ]]; then
-          grep -Fx "hw.device.name=$PROFILE" "$config"
+          grep -Fxq "hw.device.name=$PROFILE" "$config"
         fi
-        sed -n '/^hw\./p' "$config"
+        sed -nE '/^hw[.](device[.]name|cpu[.]arch|cpu[.]ncore|ramSize|lcd[.](width|height|density))=[a-zA-Z0-9_. -]+$/p' "$config"
