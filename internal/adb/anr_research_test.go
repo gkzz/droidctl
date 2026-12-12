@@ -446,7 +446,12 @@ func writeANRTrialSummary(evidence, result, framework string, details ...string)
 			installStatus = strings.TrimSpace(string(raw))
 		}
 	}
-	summary := fmt.Sprintf("### Pixel Launcher ANR trial\n\n- Trial: %s\n- Metadata completeness: %s\n- APK install: %s\n- Maestro flow exit code: %s\n- ANR assessment: not assessed\n", result, metadataStatus, installStatus, exitStatus)
+	summary := fmt.Sprintf("### Pixel Launcher ANR trial\n\n- Trial: %s\n- Metadata completeness: %s\n- APK install: %s\n- Maestro flow exit code: %s\n", result, metadataStatus, installStatus, exitStatus)
+	if exitStatus != "unavailable" && exitStatus != "0" {
+		markers := fmt.Sprintf("maestro_failure=%s pixel_launcher_anr=%s", maestroFailure(evidence), launcherANRMarker(evidence))
+		fmt.Println(markers)
+		summary += "- Post-flow evidence: `" + markers + "`\n"
+	}
 	summary += fmt.Sprintf("- Framework readiness: `%s`\n", framework)
 	for _, detail := range details {
 		summary += "- " + detail + "\n"
