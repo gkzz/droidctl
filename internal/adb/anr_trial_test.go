@@ -1,6 +1,7 @@
 package adb
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -9,7 +10,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -187,10 +187,6 @@ elif [ "${3:-}" = logcat ]; then
     printf 'E/PackageInstallerSession( 42): private session detail\nE/installd( 42): private install detail\nE/StorageManager( 42): no space left on device private detail\nE/system_server( 42): private framework detail\n'
   fi
 fi`,
-		"timeout": `shift
-if [ "$1" = -k ]; then shift 2; fi
-shift
-exec "$@"`,
 		"make": "exit 2",
 		"mise": `if [ "${TEST_INSTALL_CASE:-}" = android-16-install ] && [ "${ANDROID_VERSION:-}" = 16 ]; then exit 43; fi
 exit 42`,
@@ -255,23 +251,30 @@ exit 42`,
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, "bash", "../../tests/research/pixel-launcher-anr.sh", "127.0.0.1:5037", "emulator-5554")
 			installStatus := tc.status
 			if tc.name == "install-succeeded" || tc.name == "android-16-install" {
 				installStatus = 0
 			}
-			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"),
-				"ADB_SERVER_SOCKET=tcp:127.0.0.1:5037", "ANDROID_SERIAL=emulator-5554",
-				"DROIDCTL_ANR_TRANSPORT_ID=1", "DROIDCTL_ANR_EVIDENCE="+evidence,
-				"DROIDCTL_MAESTRO_CHECKOUT="+checkout, "TEST_INSTALL_OUTPUT="+tc.output,
-				"TEST_INSTALL_STATUS="+strconv.Itoa(installStatus), "TEST_INSTALL_CASE="+tc.name)
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			t.Setenv("ADB_SERVER_SOCKET", "tcp:127.0.0.1:5037")
+			t.Setenv("ANDROID_SERIAL", researchSerial)
+			t.Setenv("DROIDCTL_ANR_EVIDENCE", evidence)
+			t.Setenv("TEST_INSTALL_OUTPUT", tc.output)
+			t.Setenv("TEST_INSTALL_STATUS", strconv.Itoa(installStatus))
+			t.Setenv("TEST_INSTALL_CASE", tc.name)
+			t.Setenv("DROIDCTL_ANR_ANDROID_VERSION", "17")
 			if tc.name == "android-16-install" {
-				cmd.Env = append(cmd.Env, "DROIDCTL_ANR_ANDROID_VERSION=16")
+				t.Setenv("DROIDCTL_ANR_ANDROID_VERSION", "16")
 			}
-			out, err := cmd.CombinedOutput()
-			var exitErr *exec.ExitError
-			if !errors.As(err, &exitErr) || exitErr.ExitCode() != tc.status {
-				t.Fatalf("want exit code %d, got %v, output %q", tc.status, err, out)
+			var captured bytes.Buffer
+			trial := anrUnicodeTrial{
+				endpoint: "127.0.0.1:5037", checkout: checkout, evidence: evidence,
+				transport: 1, output: &captured,
+			}
+			status := trial.run(ctx)
+			out := captured.Bytes()
+			if status != tc.status {
+				t.Fatalf("want exit code %d, got %d, output %q", tc.status, status, out)
 			}
 			if !strings.Contains(string(out), tc.want) || strings.Contains(strings.ToLower(string(out)), "private") {
 				t.Errorf("want safe diagnostic %q, got %q", tc.want, out)
@@ -610,7 +613,7 @@ func TestANRProcessCleansUpDescendants(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), tc.deadline)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, "sh", "-c", `trap '' TERM; sleep 60 & echo "$!" > "$1"; `+tc.end, "sh", pidFile)
-			err := runANRProcess(cmd, t.TempDir(), 100*time.Millisecond)
+			err := runANRProcess(cmd, 100*time.Millisecond)
 			if err == nil {
 				t.Fatal("expected trial subprocess to fail")
 			}
@@ -642,43 +645,83 @@ func TestANRProcessCleansUpDescendants(t *testing.T) {
 	}
 }
 
-func TestANRProcessCleansUpFlowGroupAfterWrapperIsKilled(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("uses GNU timeout and Linux procfs")
-	}
-	if _, err := exec.LookPath("timeout"); err != nil {
-		t.Skip("GNU timeout is required")
-	}
-	dir := t.TempDir()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "bash", "-c", `
-		timeout 30s bash -c '
-			printf "%s\n" "$PPID" > "$1/maestro-process-group"
-			cp "$1/maestro-process-group" "$1/pid"
-			kill -KILL "$2"
-			exec sleep 30
-		' flow "$1" "$$" &
-		wait
-	`, "trial", dir)
-	if err := runANRProcess(cmd, dir, 100*time.Millisecond); err == nil {
-		t.Fatal("expected the wrapper to be killed")
-	}
-	data, err := os.ReadFile(filepath.Join(dir, "pid"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pid <= 1 {
-		t.Fatalf("invalid flow group %q", data)
-	}
-	t.Cleanup(func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
-	for until := time.Now().Add(time.Second); time.Now().Before(until); {
-		state, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
-		if errors.Is(err, os.ErrNotExist) || strings.Contains(string(state), ") Z ") {
-			return
+func TestANRUnicodeFlowRetainsOriginalExitAndEvidence(t *testing.T) {
+	bin, checkout, evidence := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, name := range []string{".maestro/unicode/android.yml", "e2e/baselines/android-17-unicode-field-en.png"} {
+		path := filepath.Join(checkout, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(10 * time.Millisecond)
+		if err := os.WriteFile(path, []byte("synthetic fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	t.Fatalf("flow group leader %d is still running", pid)
+	for tool, script := range map[string]string{
+		"mise": `set -eu
+if [ "$1" = exec ]; then
+  printf '2.12.1\n'
+  exit 0
+fi
+[ "$1" = run ] && [ "$2" = maestro:test-android ]
+[ "$ANDROID_VERSION" = 17 ] && [ "$E2E_FLOW" = unicode ]
+if [ -n "${E2E_SCREENSHOT_BASELINE:-}" ]; then exit 99; fi
+test -f "$GITHUB_WORKSPACE/.maestro/unicode/android.yml"
+test -f "$GITHUB_WORKSPACE/e2e/baselines/android-17-unicode-field-en.png"
+dir="$GITHUB_WORKSPACE/artifacts/maestro/android/unicode"
+mkdir -p "$dir"
+printf 'fixture debug output\n' > "$dir/maestro.log"
+printf 'first run\n' >> "$ANR_TEST_FLOW_CALLS"
+printf 'Element not found: Text matching regex: Input/Keyboard\n'
+exit 37`,
+		"adb": `set -eu
+if [ "$1" = devices ]; then
+  printf 'List of devices attached\nemulator-5554 device transport_id:1\n'
+  exit 0
+fi
+[ "$1" = -t ] && [ "$2" = 1 ] || exit 99
+case "$3:$4" in
+  exec-out:screencap) printf 'screenshot fixture' ;;
+  shell:uiautomator)
+    printf '%s\n' "$6" > "$ANR_TEST_REMOTE_PATH" ;;
+  exec-out:cat) printf '<hierarchy><node' ;;
+  shell:rm)
+    read -r remote < "$ANR_TEST_REMOTE_PATH"
+    [ "$remote" = "$6" ] && printf 'removed\n' >> "$ANR_TEST_REMOTE_PATH" ;;
+  logcat:-d) printf 'logcat fixture' ;;
+  *) exit 99 ;;
+esac`,
+	} {
+		if err := os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\n"+script+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("E2E_SCREENSHOT_BASELINE", "ignored")
+	t.Setenv("ANR_TEST_FLOW_CALLS", filepath.Join(evidence, "flow-calls"))
+	t.Setenv("ANR_TEST_REMOTE_PATH", filepath.Join(evidence, "remote-path"))
+	var output bytes.Buffer
+	trial := anrUnicodeTrial{checkout: checkout, evidence: evidence, transport: 1, output: &output}
+	if code := trial.runFlow(t.Context(), "17"); code != 37 {
+		t.Fatalf("original Maestro exit = %d, want 37. Output: %s", code, &output)
+	}
+	for name, want := range map[string]string{
+		"flow-calls": "first run\n", "maestro-exit-code": "37\n",
+		"maestro-artifacts/maestro.log": "fixture debug output\n",
+		"hierarchy.xml.partial":         "<hierarchy><node", "logcat.txt": "logcat fixture",
+	} {
+		got, err := os.ReadFile(filepath.Join(evidence, name))
+		if err != nil || string(got) != want {
+			t.Errorf("%s = %q, %v, want %q", name, got, err, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(evidence, "hierarchy.xml")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("incomplete hierarchy was published: %v", err)
+	}
+	if marker := launcherANRMarker(evidence); marker != "unknown" {
+		t.Errorf("unavailable hierarchy classified as %q", marker)
+	}
+	remote, err := os.ReadFile(filepath.Join(evidence, "remote-path"))
+	if err != nil || !strings.HasSuffix(string(remote), "\nremoved\n") {
+		t.Errorf("temporary hierarchy path was not cleaned up: %q, %v", remote, err)
+	}
 }

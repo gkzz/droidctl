@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/gkzz/droidctl/internal/researchanr"
 )
 
 type frameworkReadiness struct {
@@ -305,18 +307,12 @@ func (m *anrFrameworkMonitor) capture(ctx context.Context, phase, mode string) {
 	if ctx.Err() != nil {
 		return
 	}
-	cmd := exec.CommandContext(ctx, "bash", "../../tests/research/anr-framework-evidence.sh",
-		m.evidence, strconv.FormatUint(m.transport, 10), phase, mode)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-		return err
-	}
-	if err := cmd.Run(); err != nil {
+	_, err := researchanr.CaptureFramework(ctx, m.evidence, m.transport, phase, mode,
+		func(ctx context.Context, transport uint64, args []string) researchanr.ProbeResult {
+			result := runFrameworkProbe(ctx, transport, args[1:])
+			return researchanr.ProbeResult{Status: result.Status, Stdout: result.Stdout, Stderr: result.Stderr}
+		})
+	if err != nil {
 		fmt.Printf("Framework diagnostics: phase=%s mode=%s status=unavailable\n", phase, mode)
 	}
 }

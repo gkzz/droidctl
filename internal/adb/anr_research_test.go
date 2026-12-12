@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gkzz/droidctl/internal/pngcheck"
+	"github.com/gkzz/droidctl/internal/researchanr"
 	"github.com/gkzz/droidctl/internal/researchemulator"
 )
 
@@ -61,7 +62,7 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 	if err := os.Mkdir(evidence, 0700); err != nil {
 		t.Fatal(err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	t.Cleanup(stop)
 	trialBudget := 25 * time.Minute
 	if rebootAfterBoot {
@@ -213,14 +214,14 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 		return
 	}
 
-	cmd := exec.CommandContext(ctx, "bash", "../../tests/research/pixel-launcher-anr.sh", endpoint, researchSerial)
-	cmd.Env = append(os.Environ(),
-		"DROIDCTL_ANR_TRANSPORT_ID="+strconv.FormatUint(id, 10),
-		"DROIDCTL_ANR_BOOT_READY_MS="+strconv.FormatInt(bootReady.UnixMilli(), 10),
-		"DROIDCTL_ANR_LAST_SERVER_PID="+monitor.counts.lastPID,
-	)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	trialErr := runANRProcess(cmd, evidence, 15*time.Second)
+	trial := anrUnicodeTrial{
+		endpoint: endpoint, checkout: os.Getenv("DROIDCTL_MAESTRO_CHECKOUT"), evidence: evidence,
+		transport: id, bootReady: bootReady, lastPID: monitor.counts.lastPID, output: os.Stdout,
+	}
+	var trialErr error
+	if status := trial.run(ctx); status != 0 {
+		trialErr = fmt.Errorf("exit status %d", status)
+	}
 	if trialErr != nil {
 		t.Errorf("ANR trial: %v", trialErr)
 	}
@@ -320,15 +321,10 @@ func (l *anrTrialLogs) finish() []string {
 }
 
 func classifyANRWatchdog(parent context.Context, phase string, files ...string) string {
-	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
-	defer cancel()
-	args := append([]string{"../../tests/research/anr-watchdog-evidence.sh", phase}, files...)
-	raw, err := exec.CommandContext(ctx, "bash", args...).Output()
-	line := strings.TrimSpace(string(raw))
-	if err != nil || line == "" {
+	if parent.Err() != nil {
 		return "Watchdog evidence: phase=" + phase + " source=unavailable"
 	}
-	return line
+	return researchanr.ClassifyWatchdog(phase, files...)
 }
 
 func anrWatchdogSnapshot(evidence, phase string) []string {
@@ -382,7 +378,7 @@ func anrMemoryArgument(options []string) string {
 	return "AVD default"
 }
 
-func runANRProcess(cmd *exec.Cmd, evidence string, grace time.Duration) error {
+func runANRProcess(cmd *exec.Cmd, grace time.Duration) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
@@ -396,25 +392,7 @@ func runANRProcess(cmd *exec.Cmd, evidence string, grace time.Duration) error {
 		return err
 	}
 	waitErr := cmd.Wait()
-	wrapperErr := killANRProcessGroup(cmd.Process.Pid)
-	// The flow runs in timeout's separate group. The wrapper may have died
-	// before its signal handler could stop that group.
-	record := filepath.Join(evidence, "maestro-process-group")
-	raw, err := os.ReadFile(record)
-	if errors.Is(err, os.ErrNotExist) {
-		return errors.Join(waitErr, wrapperErr)
-	}
-	if err != nil {
-		return errors.Join(waitErr, wrapperErr, err)
-	}
-	group, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 32)
-	if err != nil || group <= 1 {
-		return errors.Join(waitErr, wrapperErr, errors.New("invalid Maestro process group"))
-	}
-	if err := killANRProcessGroup(int(group)); err != nil {
-		return errors.Join(waitErr, wrapperErr, err)
-	}
-	return errors.Join(waitErr, wrapperErr, os.Remove(record))
+	return errors.Join(waitErr, killANRProcessGroup(cmd.Process.Pid))
 }
 
 func killANRProcessGroup(group int) error {

@@ -3,10 +3,11 @@ package adb
 import (
 	"bytes"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/gkzz/droidctl/internal/researchanr"
 )
 
 func TestANRWatchdogEvidenceReadsStandaloneCaptureLimit(t *testing.T) {
@@ -19,12 +20,9 @@ func TestANRWatchdogEvidenceReadsStandaloneCaptureLimit(t *testing.T) {
 	if err := os.WriteFile(log, logData, 0600); err != nil {
 		t.Fatal(err)
 	}
-	output, err := exec.Command("bash", "../../tests/research/anr-watchdog-evidence.sh", "standalone", log).CombinedOutput()
-	if err != nil {
-		t.Fatalf("classifier failed: %v\n%s", err, output)
-	}
+	output := researchanr.ClassifyWatchdog("standalone", log)
 	for _, want := range []string{"log_system_server_pid=42", "system_server_death=present", "killing_system_process=unobserved"} {
-		if !strings.Contains(string(output), want) {
+		if !strings.Contains(output, want) {
 			t.Errorf("classification missing %q in %q", want, output)
 		}
 	}
@@ -48,12 +46,7 @@ func TestANRWatchdogEvidenceClassification(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cmd := exec.Command("bash", "../../tests/research/anr-watchdog-evidence.sh", "pid-change", log)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("classifier failed: %v\n%s", err, output)
-	}
-	got := string(output)
+	got := researchanr.ClassifyWatchdog("pid-change", log)
 	for _, want := range []string{
 		"Watchdog evidence: phase=pid-change source=observed watchdog=present",
 		"pre_timeout=present full_timeout=present killing_system_process=present",
@@ -82,12 +75,8 @@ func TestANRWatchdogEvidenceDistinguishesMissingFromUnobserved(t *testing.T) {
 		{"unreadable", filepath.Join(dir, "missing.log"), "source=unavailable watchdog=unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.Command("bash", "../../tests/research/anr-watchdog-evidence.sh", "snapshot", tc.path)
-			output, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("classifier failed: %v\n%s", err, output)
-			}
-			if !strings.Contains(string(output), tc.want) {
+			output := researchanr.ClassifyWatchdog("snapshot", tc.path)
+			if !strings.Contains(output, tc.want) {
 				t.Errorf("classification = %q, want %q", output, tc.want)
 			}
 		})
@@ -105,12 +94,7 @@ func TestANRWatchdogEvidenceDoesNotPromotePreTimeoutToFullTimeout(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	cmd := exec.Command("bash", "../../tests/research/anr-watchdog-evidence.sh", "pre-timeout", log)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("classifier failed: %v\n%s", err, output)
-	}
-	got := string(output)
+	got := researchanr.ClassifyWatchdog("pre-timeout", log)
 	for _, want := range []string{
 		"watchdog=present pre_timeout=present full_timeout=unobserved killing_system_process=unobserved",
 		"blocked_handler=present blocked_monitor=unobserved handler_category=unknown monitor_category=unobserved",
@@ -133,17 +117,14 @@ func TestANRWatchdogEvidenceSeparatesEventAndMonitorCategories(t *testing.T) {
 	if err := os.WriteFile(log, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
-	output, err := exec.Command("bash", "../../tests/research/anr-watchdog-evidence.sh", "events", log).CombinedOutput()
-	if err != nil {
-		t.Fatalf("classifier failed: %v\n%s", err, output)
-	}
+	output := researchanr.ClassifyWatchdog("events", log)
 	for _, want := range []string{
 		"full_timeout=present killing_system_process=unobserved",
 		"monitor_category=foreground_thread monitor_service=display_manager",
 		"am_proc_died=unobserved am_crash=unobserved am_anr=unobserved",
 		"fatal_native=present",
 	} {
-		if !strings.Contains(string(output), want) {
+		if !strings.Contains(output, want) {
 			t.Errorf("classification missing %q in %q", want, output)
 		}
 	}
@@ -160,22 +141,19 @@ I/Zygote: System server process 42 has died
 	if err := os.WriteFile(log, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
-	output, err := exec.Command("bash", "../../tests/research/anr-watchdog-evidence.sh", "events", log).CombinedOutput()
-	if err != nil {
-		t.Fatalf("classifier failed: %v\n%s", err, output)
-	}
+	output := researchanr.ClassifyWatchdog("events", log)
 	for _, want := range []string{
 		"am_proc_died=present am_crash=present am_anr=present",
 		"event_system_server_death=present event_system_server_pid=2050 event_system_server_time_utc=2026-06-02T12:21:12.175Z",
 		"log_system_server_pid=2050 log_system_server_time_utc=2026-06-02T12:21:12.178Z",
 		"system_server_death=present zygote_restart=unobserved",
 	} {
-		if !strings.Contains(string(output), want) {
+		if !strings.Contains(output, want) {
 			t.Errorf("classification missing %q in %q", want, output)
 		}
 	}
 	for _, private := range []string{"private", "exception", "reason"} {
-		if strings.Contains(string(output), private) {
+		if strings.Contains(output, private) {
 			t.Errorf("private event payload escaped into classification: %q", output)
 		}
 	}

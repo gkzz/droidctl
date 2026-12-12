@@ -94,7 +94,7 @@ The job logs both sizes and uses the total from `df` as a cross-check when avail
 It reports a parsed zero as `0` and a failed or unparseable measurement as `unavailable`.
 Raw probe output stays private. On install failure, the job also records the guest page size and the existing framework diagnostics.
 The job records the APK file size and available space on the host AVD filesystem.
-It reports userdata file length and, when `qemu-img` and `jq` are available, virtual capacity. File length alone cannot establish the guest capacity.
+It reports userdata file length and, when `qemu-img` is available, virtual capacity. File length alone cannot establish the guest capacity.
 The install log classifier keeps the existing `no_space` label and reports `storage_signal` for recognized messages.
 `enospc` identifies ENOSPC or a message that says the device ran out of space. `allocation` identifies known [AOSP install-volume rejection messages](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/core/java/com/android/internal/content/InstallLocationUtils.java).
 `both` means the log contains both signals, and `unknown` means neither pattern matched. StorageManager allocatable bytes require a separate measurement.
@@ -106,7 +106,8 @@ The workflow uses the runner's JDK 17 and current Emulator and Platform-Tools pa
 The workflow has a 49-minute ceiling. The Go trial stops after 25 minutes and reserves up to 40 seconds before its test deadline for cleanup.
 Setup, boot, Maestro, and ADB evidence capture also have individual time limits.
 The Go trial owns the ADB server and emulator process groups and stops them during test cleanup, including test failures.
-The shell runner bounds Maestro and each ADB capture, preserves the first Maestro exit code, and continues collecting after a flow failure.
+It bounds Maestro and each ADB capture, preserves the first Maestro exit code, and continues collecting after a flow failure.
+Host tests exercise transport replacement, incomplete storage and UI evidence, Watchdog markers, and preservation of a failed Maestro exit code.
 The GitHub Step Summary includes metadata completeness, APK installation status, the Maestro exit code, and evidence availability.
 After a failed flow, `maestro_failure` classifies the log and `pixel_launcher_anr` reports whether the post-flow hierarchy matches the historical title and control IDs.
 A candidate requires visual review. A missing match cannot rule out an earlier dialog.
@@ -393,22 +394,26 @@ These runs leave the effect of a guest reboot on the Maestro failure undetermine
 
 ### Independent command-line reproduction
 
-Use `research_backend=adb-cli` to check whether process changes occur without the Go research harness.
-It runs on the same Ubuntu 24.04 host and uses the SDK-created AVD profile and selected system image, but starts and observes the Emulator through the official CLI.
+Use `research_backend=adb-cli` to check whether process changes occur without the main research harness.
+The Go control command runs on the same Ubuntu 24.04 host with the same SDK-created AVD profile and system image.
+It starts and observes the Emulator through the official CLI and uses its own ADB polling loop.
 The backend records SDK package and tool metadata, AVD configuration, and guest build, page size, display, and memory values. The boot ID stays in private evidence.
 It starts private bounded logcat capture before boot completion and polls PID and Package Manager response for 120 seconds without installing an APK.
 If this backend reproduces process changes, that run does not require APK installation or the Go harness. The observation does not identify whether Android, Emulator, or host caused the failure.
 
 To run locally, prepare a fresh dedicated AVD with the selected SDK image and set `disk.dataPartition.size=8192M`.
-Run from the repository root on a Linux x86-64 host with KVM, the Android SDK, and `ANDROID_HOME` and `ANDROID_AVD_HOME` configured.
+Run from the repository root on a Linux x86-64 host with KVM, the mise Go toolchain, and the Android SDK.
+Set `ANDROID_HOME` and `ANDROID_AVD_HOME` before running the command.
 Use an absolute path for a new evidence directory in a private parent.
 
 ```sh
+mise exec -- go build -o /absolute/private/path/to/anr-framework-control ./cmd/anr-framework-control
+
 IMAGE='system-images;android-37.0;google_apis_ps16k;x86_64' \
 DROIDCTL_ANR_EXPECTED_PAGE_SIZE=16384 \
 DROIDCTL_ANR_AVD=droidctl-pixel-launcher-anr \
 DROIDCTL_ANR_EVIDENCE=/absolute/private/path/to/new-evidence \
-  bash tests/research/pixel-launcher-framework-control.sh
+  /absolute/private/path/to/anr-framework-control
 ```
 
 ### Preserve event logs around PID changes

@@ -141,9 +141,7 @@ jobs:
           printf 'DROIDCTL_ANR_EVIDENCE=%s\n' "$evidence" >> "$GITHUB_ENV"
           printf 'CI evidence will use temporary runner storage.\n'
       - uses: ./.github/actions/setup-mise
-        if: ${{ inputs.research_backend == 'go' }}
       - name: Install Go
-        if: ${{ inputs.research_backend == 'go' }}
         run: mise install --locked go
       - uses: ./.github/actions/setup-emulator-host
       - name: Select Android command-line tools for the Pixel 9 trial
@@ -339,7 +337,9 @@ jobs:
       - name: Run the independent Emulator and ADB observation
         if: ${{ inputs.research_backend == 'adb-cli' }}
         timeout-minutes: 14
-        run: bash tests/research/pixel-launcher-framework-control.sh
+        run: |
+          mise exec -- go build -o "$RUNNER_TEMP/anr-framework-control" ./cmd/anr-framework-control
+          "$RUNNER_TEMP/anr-framework-control"
       - name: Publish privacy-safe trial summary
         if: always()
         run: |
