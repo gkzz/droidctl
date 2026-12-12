@@ -118,7 +118,7 @@ The GPU backend, CPU and RAM allocation, and data wipe are comparison variables.
 Select `boot_only` to skip the incident checkout, APK build, and Maestro setup.
 Both modes use the same boot gate. The owned transport must report `device` and return `sys.boot_completed=1`.
 An observed `offline` transition is evidence. A poll can miss it if Android connects between samples.
-A boot-only run ends after readiness and cleanup. A normal run proceeds to the Unicode flow.
+A boot-only run ends after the selected readiness checks and cleanup. A normal run proceeds to the Unicode flow.
 
 Use one `boot_trial` per dispatch. Trial B is the workflow default for the storage comparison.
 
@@ -154,6 +154,38 @@ If the total does not increase, check whether the Emulator applied the setting t
 If the guest has ample space but installation still fails, compare the storage signal and investigate the allocation path.
 Record whether the Unicode flow ran.
 
+### Framework readiness comparison
+
+[Run 48909331843](https://github.com/gkzz/droidctl/actions/runs/48909331843) used trial B with an 8192 MB data partition and no framework wait.
+Before installation, `stat` reported 8107484 KiB total and 7190984 KiB available on `/data`.
+The streamed install began 2963 ms after boot readiness and returned `broken_pipe` after 3639 ms.
+The SDK fell back from `pixel_9` and logged `hw.ramSize=96M` and `hw.cpu.ncore=2` in the AVD configuration.
+The launch command passed `-memory 2048 -cores 4`. The job log does not report guest `MemTotal`.
+
+Run the full trial with `boot_trial=B`, `data_partition_mb=8192`, and `framework_readiness=true`.
+The workflow uses these defaults for the 2048 MB RAM and 8192 MB data partition comparison.
+For the control, dispatch the same revision with `framework_readiness=false` and the same boot and data settings.
+Keep the readiness input the same across both conditions when comparing data partition sizes instead.
+
+The Go trial starts the optional wait after observing `sys.boot_completed=1`, before metadata, storage probes, and APK installation.
+Each sample rechecks `sys.boot_completed=1`, a single `system_server` PID, and a successful `pm path android` response on the original transport.
+The trial requires three consecutive successful samples with the same PID. It waits five seconds between samples and allows up to three seconds per probe.
+A failed sample clears the streak. A changed PID starts a new streak if every probe in the sample succeeds.
+The wait ends after 60 seconds, or sooner if the original transport or owned Emulator process cannot be verified.
+A failed wait stops the trial before APK installation and retains the observations. The job reports a readiness timeout as a separate failure.
+
+The job summary records `framework_ready`, `framework_wait_ms`, `framework_probe_attempts`, `framework_probe_failures`, and `system_server_pid_changed`.
+The attempt and failure counts refer to samples. Individual probe results and bounded raw output stay in private `framework-readiness.jsonl`.
+The existing `boot_to_install_ms` metric includes framework wait time when installation starts.
+Compare the APK and Unicode flow outcomes across the two conditions.
+Keep RAM increases and an Android reboot as separate experiments so the readiness comparison measures one change.
+
+The pinned [maestro-playground boot script](https://github.com/gkzz/maestro-playground/blob/2798268c9468b14be320d7a1126c7cee7eaf3bc3/utils/setup/android/android-emulator.sh) reboots Android after setting the locale.
+It then checks boot completion, the expected locale, and Package Manager. The boot animation property appears only in diagnostics.
+The [AVD creation script](https://github.com/gkzz/maestro-playground/blob/2798268c9468b14be320d7a1126c7cee7eaf3bc3/utils/setup/android/android-avd.sh) passes the hardware profile to `avdmanager`.
+The [original incident job](https://github.com/gkzz/maestro-playground/actions/runs/46159601678/job/141023719951) used `pixel_9` and omitted `-memory` and `-cores`.
+Its log does not report `hw.ramSize` or guest `MemTotal`. The effective memory difference remains unknown.
+
 ### Local reproduction and raw evidence
 
 Use a dedicated Linux x86-64 host with KVM, the Android SDK image, and the pinned incident checkout.
@@ -174,6 +206,7 @@ DROIDCTL_ANR_EVIDENCE=/absolute/private/path/to/new-evidence \
 ```
 
 For a local boot-only trial, set `DROIDCTL_ANR_BOOT_ONLY=true` and omit `DROIDCTL_MAESTRO_CHECKOUT`.
+Set `DROIDCTL_ANR_FRAMEWORK_READINESS=true` to enable the framework wait in either mode. Local runs skip it when this variable is unset.
 Set `DROIDCTL_ANR_BOOT_TRIAL` to select A through E. An unset value selects A.
 Use a fresh dedicated AVD for each comparison, including trials that wipe its data.
 For the local 8192 MB comparison, set `disk.dataPartition.size=8192M` once in the new AVD's `config.ini` before the first boot and set `DROIDCTL_ANR_BOOT_TRIAL=B`.

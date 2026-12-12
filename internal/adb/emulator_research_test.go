@@ -257,17 +257,25 @@ func researchDevice(t *testing.T) (Device, bool) {
 
 func parseResearchDevice(t *testing.T, rows string) (Device, bool) {
 	t.Helper()
-	devices, err := parseDevices("List of devices attached\n" + rows)
+	device, present, err := decodeResearchDevice(rows)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return device, present
+}
+
+func decodeResearchDevice(rows string) (Device, bool, error) {
+	devices, err := parseDevices("List of devices attached\n" + rows)
+	if err != nil {
+		return Device{}, false, err
+	}
 	if len(devices) == 0 {
-		return Device{}, false
+		return Device{}, false, nil
 	}
 	if len(devices) != 1 || devices[0].Serial != researchSerial {
-		t.Fatal("unexpected device list on the research server")
+		return Device{}, false, errors.New("unexpected device list on the research server")
 	}
-	return devices[0], true
+	return devices[0], true, nil
 }
 
 func waitForResearchDevice(t *testing.T, parent context.Context, phase string, timeout time.Duration, boot bool) uint64 {

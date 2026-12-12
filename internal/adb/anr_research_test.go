@@ -2,6 +2,7 @@ package adb
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -30,6 +31,13 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 		t.Fatal("the research AVD requires Linux")
 	}
 	bootOnly := os.Getenv("DROIDCTL_ANR_BOOT_ONLY") == "true"
+	waitForFramework := os.Getenv("DROIDCTL_ANR_FRAMEWORK_READINESS") == "true"
+	frameworkStatus := "disabled"
+	if waitForFramework {
+		frameworkStatus = "not_reached"
+	}
+	var frameworkStats frameworkReadiness
+	var frameworkWait time.Duration
 	options, ok := anrBootOptions(os.Getenv("DROIDCTL_ANR_BOOT_TRIAL"))
 	if !ok {
 		t.Fatal("DROIDCTL_ANR_BOOT_TRIAL must be A, B, C, D, or E")
@@ -62,7 +70,7 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 		case t.Failed():
 			result = "failed"
 		}
-		if err := writeANRTrialSummary(evidence, result); err != nil {
+		if err := writeANRTrialSummary(evidence, result, frameworkStats.logLine(frameworkStatus, frameworkWait)); err != nil {
 			t.Error("write trial summary:", err)
 		}
 	})
@@ -93,6 +101,21 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 	startResearchProcess(t, emulator)
 	id := waitForResearchDevice(t, ctx, "ANR trial boot", 10*time.Minute, true)
 	bootReadyMS := time.Now().UnixMilli()
+	if waitForFramework {
+		started := time.Now()
+		var err error
+		frameworkStats, err = runANRFrameworkWait(ctx, emulator.Process, id, evidence)
+		frameworkWait = time.Since(started)
+		frameworkStatus = strconv.FormatBool(err == nil)
+		if err != nil {
+			t.Log(frameworkStats.logLine(frameworkStatus, frameworkWait))
+			if errors.Is(err, context.DeadlineExceeded) {
+				t.Fatal("Framework readiness timed out before APK installation.")
+			}
+			t.Fatalf("Framework readiness failed before APK installation: %v", err)
+		}
+	}
+	t.Log(frameworkStats.logLine(frameworkStatus, frameworkWait))
 	if bootOnly {
 		t.Log("Boot-only trial reached Android boot readiness")
 		return
@@ -114,6 +137,30 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 	} else if trialErr == nil || !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("capture screenshot: %v", err)
 	}
+}
+
+func runANRFrameworkWait(parent context.Context, emulator *os.Process, id uint64, evidence string) (frameworkReadiness, error) {
+	ctx, cancel := context.WithTimeout(parent, 60*time.Second)
+	defer cancel()
+	log, err := os.OpenFile(filepath.Join(evidence, "framework-readiness.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return frameworkReadiness{}, err
+	}
+	encoder := json.NewEncoder(log)
+	result, err := waitForFrameworkReady(ctx, 5*time.Second, func(ctx context.Context, attempt int) (string, bool, error) {
+		if err := emulator.Signal(syscall.Signal(0)); err != nil {
+			return "", false, errors.New("owned Emulator process could not be verified")
+		}
+		if err := verifyFrameworkTransport(ctx, id); err != nil {
+			return "", false, err
+		}
+		pid, ready, err := sampleFramework(ctx, id, attempt, encoder)
+		if err == nil && ready {
+			err = verifyFrameworkTransport(ctx, id)
+		}
+		return pid, ready, err
+	})
+	return result, errors.Join(err, log.Close())
 }
 
 func anrBootOptions(trial string) ([]string, bool) {
@@ -176,7 +223,7 @@ func killANRProcessGroup(group int) error {
 	return err
 }
 
-func writeANRTrialSummary(evidence, result string) error {
+func writeANRTrialSummary(evidence, result, framework string) error {
 	exitStatus := "unavailable"
 	if raw, err := os.ReadFile(filepath.Join(evidence, "maestro-exit-code")); err == nil {
 		if code, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 8); err == nil {
@@ -198,6 +245,7 @@ func writeANRTrialSummary(evidence, result string) error {
 		}
 	}
 	summary := fmt.Sprintf("### Pixel Launcher ANR trial\n\n- Trial: %s\n- Metadata completeness: %s\n- APK install: %s\n- Maestro flow exit code: %s\n- ANR assessment: not assessed\n", result, metadataStatus, installStatus, exitStatus)
+	summary += fmt.Sprintf("- Framework readiness: `%s`\n", framework)
 	for _, artifact := range []struct{ label, filename string }{
 		{"Screenshot", "screenshot.png"},
 		{"UI hierarchy", "hierarchy.xml"},

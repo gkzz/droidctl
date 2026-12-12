@@ -419,7 +419,8 @@ func TestANRTrialSummary(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := writeANRTrialSummary(dir, "failed"); err != nil {
+	framework := frameworkReadiness{attempts: 2, failures: 1, pidChanged: true}.logLine("false", 2*time.Second)
+	if err := writeANRTrialSummary(dir, "failed", framework); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "trial-summary.md"))
@@ -427,7 +428,14 @@ func TestANRTrialSummary(t *testing.T) {
 		t.Fatal(err)
 	}
 	summary := string(data)
-	for _, line := range []string{"Trial: failed", "Maestro flow exit code: 37", "UI hierarchy: collected", "Logcat: unavailable", "Maestro-generated artifacts: unavailable"} {
+	for _, line := range []string{
+		"- Framework readiness: `framework_ready=false framework_wait_ms=2000 framework_probe_attempts=2 framework_probe_failures=1 system_server_pid_changed=true`",
+		"Trial: failed",
+		"Maestro flow exit code: 37",
+		"UI hierarchy: collected",
+		"Logcat: unavailable",
+		"Maestro-generated artifacts: unavailable",
+	} {
 		if !strings.Contains(summary, line+"\n") {
 			t.Errorf("missing %q: %s", line, summary)
 		}
@@ -438,7 +446,7 @@ func TestANRTrialSummary(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(artifacts, "maestro.log"), []byte("private debug output"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeANRTrialSummary(dir, "failed"); err != nil {
+	if err := writeANRTrialSummary(dir, "failed", framework); err != nil {
 		t.Fatal(err)
 	}
 	data, err = os.ReadFile(filepath.Join(dir, "trial-summary.md"))

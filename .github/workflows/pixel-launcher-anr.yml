@@ -17,6 +17,10 @@ on:
           - C
           - D
           - E
+      framework_readiness:
+        description: Wait for three consecutive healthy Android framework samples
+        type: boolean
+        default: true
       data_partition_mb:
         description: AVD userdata size in MB (default uses the SDK setting)
         type: choice
@@ -37,6 +41,7 @@ jobs:
       DROIDCTL_ANR_AVD: droidctl-pixel-launcher-anr
       DROIDCTL_ANR_BOOT_ONLY: ${{ inputs.boot_only }}
       DROIDCTL_ANR_BOOT_TRIAL: ${{ inputs.boot_trial }}
+      DROIDCTL_ANR_FRAMEWORK_READINESS: ${{ inputs.framework_readiness }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
