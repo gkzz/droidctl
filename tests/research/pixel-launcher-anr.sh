@@ -199,23 +199,90 @@ record_framework_state() {
     "$phase" "$system_server" "$package_installer" "$installd" "$storage" "$oom" "$lmkd" "$watchdog" "$binder" >&2
 }
 
-record_guest_state() {
-  local phase=$1 deadline=$2 have_transport=$3 prefix=install label='install failure'
-  local df_exit=unavailable df_state=transport_unavailable available=unavailable
-  local source=unavailable page_size=unavailable
-  if [[ "$phase" == metadata_failure ]]; then
-    prefix=metadata
-    label='metadata failure'
+record_host_storage() {
+  local phase=$1 avd_home=${ANDROID_AVD_HOME:-} avd=${DROIDCTL_ANR_AVD:-}
+  local available=unavailable image image_path bytes virtual_bytes qemu_img
+  if [[ -d "$avd_home" ]]; then
+    if ! available=$(LC_ALL=C timeout --foreground -k 1s 3s df -k --output=avail -- "$avd_home" 2>/dev/null |
+      awk 'NR == 2 { print $1 }') || [[ ! "$available" =~ ^[0-9]+$ ]]; then
+      available=unavailable
+    fi
   fi
+  printf 'Host storage %s: avd_available_kib=%s\n' "$phase" "$available" >&2
+  if [[ -n "$avd_home" && -n "$avd" ]]; then
+    qemu_img=$(command -v qemu-img || true)
+    if [[ -z "$qemu_img" && -x "${ANDROID_HOME:-}/emulator/qemu-img" ]]; then
+      qemu_img="$ANDROID_HOME/emulator/qemu-img"
+    fi
+    for image in userdata-qemu.img userdata-qemu.img.qcow2; do
+      image_path="$avd_home/$avd.avd/$image"
+      if ! bytes=$(timeout --foreground -k 1s 3s stat -c %s -- "$image_path" 2>/dev/null) ||
+        [[ ! "$bytes" =~ ^[0-9]+$ ]]; then
+        bytes=unavailable
+      fi
+      virtual_bytes=unavailable
+      if [[ "$bytes" != unavailable && -n "$qemu_img" ]] && command -v jq >/dev/null; then
+        if ! virtual_bytes=$(timeout --foreground -k 1s 3s "$qemu_img" info -U --output=json "$image_path" 2>/dev/null |
+          jq -r '."virtual-size"' 2>/dev/null) || [[ ! "$virtual_bytes" =~ ^[0-9]+$ ]]; then
+          virtual_bytes=unavailable
+        fi
+      fi
+      printf 'AVD image %s: image=%s file_bytes=%s virtual_bytes=%s\n' "$phase" "$image" "$bytes" "$virtual_bytes" >&2
+    done
+  fi
+}
+
+record_guest_state() {
+  local phase=$1 deadline=$2 have_transport=$3 prefix=$1 label=$1
+  local df_exit=unavailable df_state=transport_unavailable available=unavailable df_total=unavailable
+  local source=unavailable page_size=unavailable
+  local stat_exit=unavailable stat_state=transport_unavailable parsed
+  local total=unavailable stat_available=unavailable free=unavailable free_inodes=unavailable
+  local block_size=unavailable transfer_size=unavailable total_inodes=unavailable
+  case "$phase" in
+    install_failure) prefix=install; label='install failure' ;;
+    metadata_failure) prefix=metadata; label='metadata failure' ;;
+  esac
   local df_out="$evidence/$prefix-data-df.stdout.log"
+  local stat_out="$evidence/$prefix-data-stat.stdout.log"
   if [[ "$have_transport" == true ]]; then
+    if capture_probe "$deadline" "$stat_out" "$evidence/$prefix-data-stat.stderr.log" \
+      shell "stat -f -c '%a %S %s %b %f %c %d' /data"; then
+      stat_exit=0
+      stat_state=parse_failed
+      # Toybox %S supplies the unit of the block counts. Keep %s for comparison.
+      if parsed=$(LC_ALL=C awk '
+        { sub(/\r$/, "") }
+        NR == 1 && NF == 7 {
+          for (i = 1; i <= NF; i++) if ($i !~ /^[0-9]+$/ || $i > 9007199254740991) exit 1
+          if ($2 == 0 || $3 == 0 || $4 == 0 || $1 > $5 || $5 > $4 || $7 > $6 ||
+              $4 > 9007199254740991 / $2) exit 1
+          values = sprintf("%.0f %.0f %.0f %s %s %s %s",
+              int($4 * $2 / 1024), int($1 * $2 / 1024), int($5 * $2 / 1024), $7, $2, $3, $6)
+        }
+        END { if (NR != 1 || values == "") exit 1; print values }
+      ' "$stat_out" 2>/dev/null); then
+        read -r total stat_available free free_inodes block_size transfer_size total_inodes <<< "$parsed"
+        stat_state=parsed
+      fi
+    else
+      stat_exit=$?
+      stat_state=command_failed
+      if (( stat_exit == 124 )); then
+        stat_state=timeout
+      fi
+    fi
+
     if capture_probe "$deadline" "$df_out" "$evidence/$prefix-data-df.stderr.log" shell df -k /data; then
       df_exit=0
       df_state=parse_failed
-      if available=$(LC_ALL=C awk '
+      if parsed=$(LC_ALL=C awk '
+        { sub(/\r$/, "") }
         NR == 1 { header = /Available/; next }
-        header && NF >= 5 && $(NF-2) ~ /^[0-9]+$/ && $(NF-1) ~ /^[0-9]+%$/ && $NF ~ /^\// { print $(NF-2) }
-      ' "$df_out" 2>/dev/null) && [[ "$available" =~ ^[0-9]+$ ]]; then
+        header && NF >= 5 && $(NF-4) ~ /^[0-9]+$/ && $(NF-2) ~ /^[0-9]+$/ &&
+          $(NF-1) ~ /^[0-9]+%$/ && $NF == "/data" { print $(NF-4), $(NF-2) }
+      ' "$df_out" 2>/dev/null) && [[ "$parsed" =~ ^[0-9]+[[:space:]][0-9]+$ ]]; then
+        read -r df_total available <<< "$parsed"
         source=df
         df_state=parsed
       fi
@@ -227,22 +294,20 @@ record_guest_state() {
       fi
     fi
 
-    if [[ "$df_state" != parsed ]]; then
-      if capture_framework_probe "$deadline" "$phase-data-stat" shell stat -f -c %a:%S /data &&
-        available=$(LC_ALL=C awk -F: '
-          /^[0-9]+:[0-9]+[[:space:]]*$/ && $2 > 0 { printf "%.0f\n", int($1 * $2 / 1024) }
-        ' "$evidence/framework-$phase-data-stat.log" 2>/dev/null) && [[ "$available" =~ ^[0-9]+$ ]]; then
-        source=stat
-      else
-        available=unavailable
+    if [[ "$df_state" != parsed && "$stat_state" == parsed ]]; then
+      available=$stat_available
+      source=stat
+    fi
+    if [[ "$phase" == *_failure ]]; then
+      if ! capture_framework_probe "$deadline" "$phase-page-size" shell getconf PAGE_SIZE ||
+        ! page_size=$(tr -d '\r' <"$evidence/framework-$phase-page-size.log") ||
+        [[ ! "$page_size" =~ ^[0-9]+$ ]]; then
+        page_size=unavailable
       fi
     fi
-    if ! capture_framework_probe "$deadline" "$phase-page-size" shell getconf PAGE_SIZE ||
-      ! page_size=$(tr -d '\r' <"$evidence/framework-$phase-page-size.log") ||
-      [[ ! "$page_size" =~ ^[0-9]+$ ]]; then
-      page_size=unavailable
-    fi
   fi
+  printf 'Storage %s: stat_exit=%s stat_state=%s total_kib=%s available_kib=%s free_kib=%s free_inodes=%s block_bytes=%s transfer_bytes=%s total_inodes=%s df_total_kib=%s\n' \
+    "$phase" "$stat_exit" "$stat_state" "$total" "$stat_available" "$free" "$free_inodes" "$block_size" "$transfer_size" "$total_inodes" "$df_total" >&2
   printf 'Guest after %s: data_df_exit=%s data_df_state=%s data_available_kib=%s data_source=%s page_size=%s\n' \
     "$label" "$df_exit" "$df_state" "$available" "$source" "$page_size" >&2
 }
@@ -340,6 +405,14 @@ if [[ ! -f "$apk" || ! -s "$apk" || ! -r "$apk" ]]; then
 fi
 target 2>/dev/null || { echo 'Dedicated AVD transport verification failed before installation.' >&2; exit 1; }
 record_server_pid before_install "$((SECONDS + 4))" || true
+apk_bytes=unavailable
+if ! apk_bytes=$(stat -c %s -- "$apk" 2>/dev/null) || [[ ! "$apk_bytes" =~ ^[0-9]+$ ]]; then
+  apk_bytes=unavailable
+fi
+printf 'APK size: apk_bytes=%s\n' "$apk_bytes"
+record_host_storage before_install
+target 2>/dev/null || { echo 'Dedicated AVD transport verification failed before installation.' >&2; exit 1; }
+record_guest_state before_install "$((SECONDS + 8))" true
 target 2>/dev/null || { echo 'Dedicated AVD transport verification failed before installation.' >&2; exit 1; }
 install_log="$evidence/install.log"
 install_started=${EPOCHREALTIME/./}
@@ -352,6 +425,12 @@ printf 'APK install timing: boot_to_install_ms=%s\n' "$boot_to_install_ms"
 if (ulimit -f 32768 && timeout --foreground -k 5s 3m "${device[@]}" install -r "$apk") > "$install_log" 2>&1; then
   printf 'succeeded\n' > "$evidence/apk-install-status"
   echo 'APK installation completed.'
+  if target 2>/dev/null; then
+    record_guest_state install_success "$((SECONDS + 8))" true
+  else
+    record_guest_state install_success "$((SECONDS + 8))" false
+  fi
+  record_host_storage install_success
 else
   status=$?
   printf 'failed\n' > "$evidence/apk-install-status" || true
@@ -360,9 +439,10 @@ else
     elapsed_ms=unavailable
   fi
   record_framework_state install_failure || true
+  record_host_storage install_failure
 
   log_state=unavailable
-  fields='unknown unobserved unknown unclassified unknown unknown unknown unknown unknown'
+  fields='unknown unobserved unknown unclassified unknown unknown unknown unknown unknown unknown'
   if [[ -f "$install_log" && -r "$install_log" ]]; then
     if [[ -s "$install_log" ]]; then
       # Emit fixed labels. The original messages can contain paths and package data.
@@ -410,7 +490,10 @@ else
         /^Success$/ { pm = "success"; code = "unknown" }
         line ~ /broken pipe/ { remember("broken_pipe") }
         line ~ /connection reset by peer/ { remember("connection_reset") }
-        line ~ /no space left on device|enospc/ { remember("no_space") }
+        line ~ /no space left on device|(^|[^[:alnum:]_])enospc([^[:alnum:]_]|$)/ {
+          enospc = 1
+          remember("no_space")
+        }
         line ~ /connect error for (write|create)|failed to connect/ { remember("adb_connect_error") }
         line ~ /copy_to_file|failed to (copy|write)/ { remember("adb_copy_failed") }
         line ~ /failed to (read|open|stat)/ { remember("adb_read_failed") }
@@ -433,8 +516,11 @@ else
             else if (/\.(runInstallWrite|doWriteSplit)\(/) stage = "write_split"
             else if (/\.(runInstallCommit|doCommitSession)\(/) stage = "commit_session"
           }
+          if (line ~ /requested internal only, but not enough space|no special requests, but no room (on allowed volumes|anywhere)|not enough space on existing volume/) {
+            allocation = 1
+          }
           if (detail == "unknown") {
-            if (line ~ /not enough (free )?space|insufficient storage|no space left on device|enospc/) detail = "no_space"
+            if (allocation || line ~ /not enough (free )?space|insufficient storage|no space left on device|enospc/) detail = "no_space"
             else if (line ~ /permission denied|does not have permission|neither user .* nor current process/) detail = "permission_denied"
             else if (line ~ /deadobjectexception|dead_object|binder has died/) detail = "binder_dead_object"
             else if (line ~ /broken pipe/) detail = "broken_pipe"
@@ -451,7 +537,13 @@ else
             remember("pm_failure_other")
           }
         }
-        END { print mode, pm, code, first, exception, cause, operation, stage, detail }
+        END {
+          signal = "unknown"
+          if (enospc && allocation) signal = "both"
+          else if (enospc) signal = "enospc"
+          else if (allocation) signal = "allocation"
+          print mode, pm, code, first, exception, cause, operation, stage, detail, signal
+        }
       ' "$install_log" 2>/dev/null); then
         fields=$classified
         log_state=nonempty
@@ -460,14 +552,14 @@ else
       log_state=empty
     fi
   fi
-  read -r mode pm_response pm_code first_error exception cause operation stage detail <<< "$fields"
+  read -r mode pm_response pm_code first_error exception cause operation stage detail storage_signal <<< "$fields"
   reason=$first_error
   if (( status == 124 )); then
     reason=timeout
   fi
   printf 'APK installation failed (adb install, exit=%s, reason=%s).\n' "$status" "$reason" >&2
-  printf 'APK install evidence: elapsed_ms=%s mode=%s pm_response=%s pm_code=%s log_state=%s first_error=%s\n' \
-    "$elapsed_ms" "$mode" "$pm_response" "$pm_code" "$log_state" "$first_error" >&2
+  printf 'APK install evidence: elapsed_ms=%s mode=%s pm_response=%s pm_code=%s log_state=%s first_error=%s storage_signal=%s\n' \
+    "$elapsed_ms" "$mode" "$pm_response" "$pm_code" "$log_state" "$first_error" "$storage_signal" >&2
   if [[ "$pm_response" == exception ]]; then
     printf 'Package Manager exception: pm_operation=%s pm_exception_class=%s pm_install_stage=%s pm_cause=%s pm_cause_class=%s\n' \
       "$operation" "$exception" "$stage" "$detail" "$cause" >&2

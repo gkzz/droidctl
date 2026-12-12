@@ -85,10 +85,17 @@ It rechecks the original transport immediately before running `adb install -r` w
 On an APK install failure, the job logs the exit status, elapsed time, and fixed labels for observed install and Package Manager output.
 For a Package Manager exception, the job reports the header operation, the session stage shown by stack frames, and recognized exception and cause labels.
 The first error is `unclassified` when no known pattern matches. The full output stays in the private `install.log`.
-After an install failure, the job rechecks the transport and records the exit status and parse result of `df -k /data`.
-The free space probe falls back to filesystem block counts when `df` cannot report a value. The raw `df` output stays private.
-The job records the page size, repeats the framework probes, and reports fixed markers from the bounded system log.
-These observations describe the guest after the attempted install.
+Immediately before and after the install attempt, the job rechecks the transport and runs bounded `stat` and `df -k /data` probes.
+It records the guest filesystem total, available and free KiB, total and free inodes, and both probe exit and parse states.
+[AOSP Toybox's `stat` implementation](https://android.googlesource.com/platform/external/toybox/+/refs/heads/main/toys/other/stat.c) uses `%S` for the block-count unit and `%s` for the preferred transfer size.
+The job logs both sizes and uses the total from `df` as a cross-check when available.
+It reports a parsed zero as `0` and a failed or unparseable measurement as `unavailable`.
+Raw probe output stays private. On install failure, the job also records the guest page size and the existing framework diagnostics.
+The job records the APK file size and available space on the host AVD filesystem.
+It reports userdata file length and, when `qemu-img` and `jq` are available, virtual capacity. File length alone cannot establish the guest capacity.
+The install log classifier keeps the existing `no_space` label and reports `storage_signal` for recognized messages.
+`enospc` identifies ENOSPC or a message that says the device ran out of space. `allocation` identifies known [AOSP install-volume rejection messages](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/core/java/com/android/internal/content/InstallLocationUtils.java).
+`both` means the log contains both signals, and `unknown` means neither pattern matched. StorageManager allocatable bytes require a separate measurement.
 The Package Manager probe records `responded` when `pm path android` returns a package path.
 The trial returns the original install exit status.
 The flow receives `E2E_LOCALE=en`. Android keeps the fresh image's default locale, which may differ from the historical locale.
@@ -113,12 +120,12 @@ Both modes use the same boot gate. The owned transport must report `device` and 
 An observed `offline` transition is evidence. A poll can miss it if Android connects between samples.
 A boot-only run ends after readiness and cleanup. A normal run proceeds to the Unicode flow.
 
-Use one `boot_trial` per dispatch. Start with A, then select comparisons based on the result.
+Use one `boot_trial` per dispatch. Trial B is the workflow default for the storage comparison.
 
 | Trial | GPU | CPU and RAM | Wipe data | Other flags |
 | --- | --- | --- | --- | --- |
-| A (default) | `swiftshader_indirect` | 4 cores, 2048 MB | No | |
-| B | `swiftshader` | 4 cores, 2048 MB | No | |
+| A | `swiftshader_indirect` | 4 cores, 2048 MB | No | |
+| B (workflow default) | `swiftshader` | 4 cores, 2048 MB | No | |
 | C | `swiftshader` | 4 cores, 2048 MB | Yes | |
 | D | `swiftshader` | AVD defaults | Yes | |
 | E | `swiftshader` | AVD defaults | Yes | `-camera-back emulated -no-metrics` |
@@ -131,6 +138,21 @@ Before launch, the job records available host memory and disk capacity.
 On a failure, the Go log reports the final observed transport and boot property status when the readiness wait times out.
 It also reports fixed diagnostic labels from error-level lines in the bounded child output tail.
 Raw child output stays out of the job log and summary.
+
+### Data partition comparison
+
+[Run 48816659777](https://github.com/gkzz/droidctl/actions/runs/48816659777) used trial B with Android 17 and a 16 KB page size.
+All seven metadata probes completed. Streamed APK installation failed during session creation.
+Afterward, `df` timed out and the `stat` fallback reported zero available KiB. The job did not record the total capacity or the SDK partition setting.
+
+Run the full trial with `boot_trial=B` and `data_partition_mb=8192`. For the control, dispatch the same revision with `data_partition_mb=default`.
+Each run creates a fresh AVD and logs the SDK setting and the setting used before boot.
+The 8192 MB condition sets `disk.dataPartition.size=8192M` before Emulator first creates the runtime userdata image.
+Compare the pre-install guest filesystem total across runs to verify the size change. Filesystem overhead can make the total smaller than the configured partition size.
+An increase followed by install success supports the capacity hypothesis.
+If the total does not increase, check whether the Emulator applied the setting to userdata.
+If the guest has ample space but installation still fails, compare the storage signal and investigate the allocation path.
+Record whether the Unicode flow ran.
 
 ### Local reproduction and raw evidence
 
@@ -154,6 +176,7 @@ DROIDCTL_ANR_EVIDENCE=/absolute/private/path/to/new-evidence \
 For a local boot-only trial, set `DROIDCTL_ANR_BOOT_ONLY=true` and omit `DROIDCTL_MAESTRO_CHECKOUT`.
 Set `DROIDCTL_ANR_BOOT_TRIAL` to select A through E. An unset value selects A.
 Use a fresh dedicated AVD for each comparison, including trials that wipe its data.
+For the local 8192 MB comparison, set `disk.dataPartition.size=8192M` once in the new AVD's `config.ini` before the first boot and set `DROIDCTL_ANR_BOOT_TRIAL=B`.
 
 Device verification for these changes is pending. The observed dialog XML, sanitized fixtures, and manual dismissal results also remain pending.
 

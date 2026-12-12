@@ -10,13 +10,20 @@ on:
       boot_trial:
         description: Launch configuration (A is the transport experiment baseline)
         type: choice
-        default: A
+        default: B
         options:
           - A
           - B
           - C
           - D
           - E
+      data_partition_mb:
+        description: AVD userdata size in MB (default uses the SDK setting)
+        type: choice
+        default: "8192"
+        options:
+          - "8192"
+          - "default"
 
 permissions:
   contents: read
@@ -60,10 +67,47 @@ jobs:
         with:
           image: ${{ env.IMAGE }}
           avd-name: ${{ env.DROIDCTL_ANR_AVD }}
-          android-user-home: ${{ runner.temp }}/android-anr
+          android-user-home: ${{ runner.temp }}/android-anr-${{ github.run_id }}-${{ github.run_attempt }}
           profile: pixel_9
           allow-default-profile: "true"
           install-sdk: "true"
+      - name: Configure the dedicated AVD data partition
+        env:
+          DATA_PARTITION_MB: ${{ inputs.data_partition_mb }}
+        run: |
+          set -euo pipefail
+          avd="$ANDROID_AVD_HOME/$DROIDCTL_ANR_AVD.avd"
+          config="$avd/config.ini"
+          test -f "$config"
+          for image in userdata-qemu.img userdata-qemu.img.qcow2; do
+            if [[ -e "$avd/$image" || -L "$avd/$image" ]]; then
+              echo 'Expected a fresh AVD without a runtime userdata image.' >&2
+              exit 1
+            fi
+          done
+          partition_size() {
+            awk -F= '
+              $1 == "disk.dataPartition.size" && $2 ~ /^[0-9]+[kKmMgGtT]?$/ { value = $2 }
+              END { print value == "" ? "unavailable" : value }
+            ' "$config"
+          }
+          printf 'AVD disk.dataPartition.size from SDK: %s\n' "$(partition_size)"
+          case "$DATA_PARTITION_MB" in
+            default) ;;
+            8192)
+              sed -i '/^disk[.]dataPartition[.]size=/d' "$config"
+              printf 'disk.dataPartition.size=%sM\n' "$DATA_PARTITION_MB" >> "$config"
+              test "$(partition_size)" = "${DATA_PARTITION_MB}M"
+              ;;
+            *) echo 'Invalid AVD data partition comparison condition.' >&2; exit 1 ;;
+          esac
+          printf 'AVD disk.dataPartition.size before boot: %s\n' "$(partition_size)"
+          seed="$ANDROID_HOME/${IMAGE//;/\/}/userdata.img"
+          seed_bytes=unavailable
+          if [[ -f "$seed" ]]; then
+            seed_bytes=$(stat -c %s -- "$seed")
+          fi
+          printf 'SDK userdata seed: file_bytes=%s\n' "$seed_bytes"
       - name: Prepare the incident app and Maestro
         if: ${{ !inputs.boot_only }}
         working-directory: maestro-incident

@@ -91,7 +91,17 @@ elif [ "${3:-}" = shell ]; then
         density) printf 'Physical density: 160\n' ;;
       esac
       ;;
-    df|stat|pm|getconf)
+    "stat -f -c '%a %S %s %b %f %c %d' /data")
+      [ "$#" -eq 4 ] || exit 99
+      case "$TEST_INSTALL_CASE" in
+        offline) printf 'private stat error\n' >&2; exit 81 ;;
+        df-command-failed) printf '0 4096 16384 2000000 0 10000 9000\n'; exit 73 ;;
+        df-parse-failed) printf '0 0 16384 2000000 0 10000 9000\n'; exit 0 ;;
+        pm-storage) printf '0 4096 16384 2000000 0 10000 0\n'; exit 0 ;;
+      esac
+      printf '8192 4096 16384 2000000 10000 10000 9000\r\n'
+      ;;
+    df|pm|getconf)
       if [ "$TEST_INSTALL_CASE" = offline ]; then
         printf 'private guest diagnostic error\n' >&2
         exit 81
@@ -106,7 +116,6 @@ elif [ "${3:-}" = shell ]; then
           esac
           printf 'Filesystem 1K-blocks Used Available Use%% Mounted on\n/private/device 123456 10000 113456 9%% /data\n'
           ;;
-        stat) printf '8192:4096\n' ;;
         pm) printf 'package:/private/framework.apk\n' ;;
         getconf) printf '16384\n' ;;
       esac
@@ -124,6 +133,7 @@ if [ "$1" = -k ]; then shift 2; fi
 shift
 exec "$@"`,
 		"make": "exit 2",
+		"mise": "exit 42",
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0700); err != nil {
 			t.Fatal(err)
@@ -134,11 +144,14 @@ exec "$@"`,
 		status                       int
 		override, missing            bool
 	}{
+		{"install-succeeded", "Success", "Maestro version verification failed.", "", 42, false, false},
 		{"package-manager", "adb: failed to install /private/example.apk: Failure [INSTALL_FAILED_NO_MATCHING_ABIS: private message]", "APK installation failed (adb install, exit=1, reason=INSTALL_FAILED_NO_MATCHING_ABIS).", "mode=unknown pm_response=failure pm_code=INSTALL_FAILED_NO_MATCHING_ABIS log_state=nonempty", 1, false, false},
 		{"unknown-code", "adb: failed to install /private/example.apk: Failure [INSTALL_FAILED_PRIVATE_MESSAGE]", "APK installation failed (adb install, exit=1, reason=pm_failure_other).", "mode=unknown pm_response=failure pm_code=unknown log_state=nonempty", 1, false, false},
 		{"unrecognized", "private unrecognized text", "APK installation failed (adb install, exit=1, reason=unclassified).", "mode=unknown pm_response=unobserved pm_code=unknown log_state=nonempty", 1, false, false},
 		{"broken-pipe", "Performing Streamed Install\nadb: error: Broken pipe\nFailure [INSTALL_FAILED_INTERNAL_ERROR: private detail]", "APK installation failed (adb install, exit=1, reason=broken_pipe).", "mode=streamed pm_response=failure pm_code=INSTALL_FAILED_INTERNAL_ERROR log_state=nonempty", 1, false, false},
 		{"pm-storage", "Performing Streamed Install\r\nadb: failed to install /private/example.apk: \r\nException occurred while executing 'install':\r\njava.lang.IllegalStateException: java.io.IOException: Requested internal only, but not enough space for private app\r\n\tat com.android.server.pm.PackageInstallerService.createSessionInternal(PackageInstallerService.java:123)\r\nCaused by: java.io.IOException: no space left on device private path\r\n", "APK installation failed (adb install, exit=1, reason=pm_exception).", "pm_operation=install pm_exception_class=illegal_state pm_install_stage=create_session pm_cause=no_space pm_cause_class=io", 1, false, false},
+		{"pm-allocation", "Exception occurred while executing 'install':\nandroid.os.ParcelableException: java.io.IOException: No special requests, but no room on allowed volumes. private detail\n\tat com.android.server.pm.PackageInstallerService.createSessionInternal(PackageInstallerService.java:123)\n", "APK installation failed (adb install, exit=1, reason=pm_exception).", "storage_signal=allocation", 1, false, false},
+		{"enospc", "adb: failed to write: ENOSPC private detail\n", "APK installation failed (adb install, exit=1, reason=no_space).", "storage_signal=enospc", 1, false, false},
 		{"pm-security", "Exception occurred while executing 'install-write':\njava.lang.SecurityException: Neither user 1234 nor current process has private permission\n\tat com.android.server.pm.PackageManagerShellCommand.runInstallWrite(PackageManagerShellCommand.java:67)", "APK installation failed (adb install, exit=1, reason=pm_exception).", "pm_operation=install_write pm_exception_class=security pm_install_stage=write_split pm_cause=permission_denied pm_cause_class=unknown", 1, false, false},
 		{"pm-unknown", "Exception occurred while executing 'install-commit':\r\ncom.example.PrivateFailure: private detail\r\n\tat private.Stack.frame(Private.java:1)\r\nCaused by: private.UnknownCause: private cause\r\n", "APK installation failed (adb install, exit=1, reason=pm_exception).", "pm_operation=install_commit pm_exception_class=unknown pm_install_stage=unknown pm_cause=unknown pm_cause_class=unknown", 1, false, false},
 		{"offline", "adb: error: device offline", "APK installation failed (adb install, exit=1, reason=device_offline).", "mode=unknown pm_response=unobserved pm_code=unknown log_state=nonempty", 1, false, false},
@@ -180,11 +193,15 @@ exec "$@"`,
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, "bash", "../../tests/research/pixel-launcher-anr.sh", "127.0.0.1:5037", "emulator-5554")
+			installStatus := tc.status
+			if tc.name == "install-succeeded" {
+				installStatus = 0
+			}
 			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"),
 				"ADB_SERVER_SOCKET=tcp:127.0.0.1:5037", "ANDROID_SERIAL=emulator-5554",
 				"DROIDCTL_ANR_TRANSPORT_ID=1", "DROIDCTL_ANR_EVIDENCE="+evidence,
 				"DROIDCTL_MAESTRO_CHECKOUT="+checkout, "TEST_INSTALL_OUTPUT="+tc.output,
-				"TEST_INSTALL_STATUS="+strconv.Itoa(tc.status), "TEST_INSTALL_CASE="+tc.name)
+				"TEST_INSTALL_STATUS="+strconv.Itoa(installStatus), "TEST_INSTALL_CASE="+tc.name)
 			out, err := cmd.CombinedOutput()
 			var exitErr *exec.ExitError
 			if !errors.As(err, &exitErr) || exitErr.ExitCode() != tc.status {
@@ -194,6 +211,17 @@ exec "$@"`,
 				t.Errorf("want safe diagnostic %q, got %q", tc.want, out)
 			}
 			raw, err := os.ReadFile(filepath.Join(evidence, "install.log"))
+			if tc.name == "install-succeeded" {
+				for _, want := range []string{
+					"APK installation completed.",
+					"Storage install_success: stat_exit=0 stat_state=parsed total_kib=8000000 available_kib=32768",
+					"Host storage install_success:",
+				} {
+					if !strings.Contains(string(out), want) {
+						t.Errorf("missing storage evidence %q", want)
+					}
+				}
+			}
 			metadataFailure := strings.HasPrefix(tc.name, "metadata-")
 			transportFailure := tc.name == "metadata-transport-replaced" || tc.name == "metadata-transport-lost"
 			if tc.override || tc.missing || transportFailure {
@@ -252,8 +280,12 @@ exec "$@"`,
 					t.Errorf("successful metadata probes should be recorded independently: %q, %v", metadataStatus, err)
 				}
 				apkStatus, err := os.ReadFile(filepath.Join(evidence, "apk-install-status"))
-				if err != nil || string(apkStatus) != "failed\n" {
-					t.Errorf("APK install failure status should remain available: %q, %v", apkStatus, err)
+				wantStatus := "failed\n"
+				if installStatus == 0 {
+					wantStatus = "succeeded\n"
+				}
+				if err != nil || string(apkStatus) != wantStatus {
+					t.Errorf("APK install status should be %q: %q, %v", wantStatus, apkStatus, err)
 				}
 			}
 			if tc.name == "metadata-transport-replaced" || tc.name == "metadata-transport-lost" {
@@ -265,6 +297,27 @@ exec "$@"`,
 					t.Errorf("transport failure should preserve partial metadata status: %q, %v", metadataStatus, err)
 				}
 			}
+			for name, prefix := range map[string]string{
+				"df-command-failed": "Storage install_failure: stat_exit=73 stat_state=command_failed total_kib=unavailable available_kib=unavailable",
+				"df-parse-failed":   "Storage install_failure: stat_exit=0 stat_state=parse_failed total_kib=unavailable available_kib=unavailable",
+				"df-timeout":        "Storage install_failure: stat_exit=0 stat_state=parsed total_kib=8000000 available_kib=32768",
+			} {
+				if tc.name == name && !strings.Contains(string(out), prefix) {
+					t.Errorf("missing storage evidence %q", prefix)
+				}
+			}
+			if tc.name == "pm-storage" {
+				for _, want := range []string{
+					"Storage before_install: stat_exit=0 stat_state=parsed total_kib=8000000 available_kib=0 free_kib=0 free_inodes=0 block_bytes=4096 transfer_bytes=16384",
+					"Storage install_failure: stat_exit=0 stat_state=parsed total_kib=8000000 available_kib=0 free_kib=0 free_inodes=0",
+					"apk_bytes=13",
+					"storage_signal=both",
+				} {
+					if !strings.Contains(string(out), want) {
+						t.Errorf("missing storage evidence %q", want)
+					}
+				}
+			}
 			if tc.evidence != "" {
 				if !strings.Contains(string(out), "APK install evidence: elapsed_ms=") ||
 					!strings.Contains(string(out), "first_error=") || !strings.Contains(string(out), tc.evidence) {
@@ -274,13 +327,13 @@ exec "$@"`,
 				if tc.name == "offline" {
 					guest = "Guest after install failure: data_df_exit=81 data_df_state=command_failed data_available_kib=unavailable data_source=unavailable page_size=unavailable"
 				} else if tc.name == "pm-storage" {
-					guest = "Guest after install failure: data_df_exit=124 data_df_state=timeout data_available_kib=32768 data_source=stat page_size=16384"
+					guest = "Guest after install failure: data_df_exit=124 data_df_state=timeout data_available_kib=0 data_source=stat page_size=16384"
 				} else if tc.name == "df-timeout" {
 					guest = "Guest after install failure: data_df_exit=124 data_df_state=timeout data_available_kib=32768 data_source=stat page_size=16384"
 				} else if tc.name == "df-command-failed" {
-					guest = "Guest after install failure: data_df_exit=73 data_df_state=command_failed data_available_kib=32768 data_source=stat page_size=16384"
+					guest = "Guest after install failure: data_df_exit=73 data_df_state=command_failed data_available_kib=unavailable data_source=unavailable page_size=16384"
 				} else if tc.name == "df-parse-failed" {
-					guest = "Guest after install failure: data_df_exit=0 data_df_state=parse_failed data_available_kib=32768 data_source=stat page_size=16384"
+					guest = "Guest after install failure: data_df_exit=0 data_df_state=parse_failed data_available_kib=unavailable data_source=unavailable page_size=16384"
 				} else if tc.name == "install-transport-replaced" {
 					guest = "Guest after install failure: data_df_exit=unavailable data_df_state=transport_unavailable data_available_kib=unavailable data_source=unavailable page_size=unavailable"
 				}
