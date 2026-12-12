@@ -291,6 +291,9 @@ func (m *anrFrameworkMonitor) capture(ctx context.Context, phase, mode string) {
 	if err := cmd.Run(); err != nil {
 		fmt.Printf("Framework diagnostics: phase=%s mode=%s status=unavailable\n", phase, mode)
 	}
+	if mode == "restart" {
+		fmt.Println(classifyANRWatchdog(ctx, phase, anrWatchdogSnapshot(m.evidence, phase)...))
+	}
 }
 
 func runFrameworkProbe(parent context.Context, id uint64, args []string) frameworkProbeEvidence {

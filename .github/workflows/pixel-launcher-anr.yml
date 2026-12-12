@@ -21,6 +21,10 @@ on:
         description: Wait for three consecutive healthy Android framework samples
         type: boolean
         default: true
+      reboot_after_boot:
+        description: Reboot the dedicated Android guest once after the initial boot
+        type: boolean
+        default: false
       observe_framework:
         description: Sample Android framework health for 120 seconds after boot (requires boot_only)
         type: boolean
@@ -47,13 +51,14 @@ permissions:
 jobs:
   unicode-trial:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 49
     env:
       IMAGE: system-images;android-37.0;google_apis_ps16k;x86_64
       DROIDCTL_ANR_AVD: droidctl-pixel-launcher-anr
       DROIDCTL_ANR_BOOT_ONLY: ${{ inputs.boot_only }}
       DROIDCTL_ANR_BOOT_TRIAL: ${{ inputs.boot_trial }}
       DROIDCTL_ANR_FRAMEWORK_READINESS: ${{ inputs.framework_readiness }}
+      DROIDCTL_ANR_REBOOT_AFTER_BOOT: ${{ inputs.reboot_after_boot }}
       DROIDCTL_ANR_OBSERVE_FRAMEWORK: ${{ inputs.observe_framework }}
       DROIDCTL_ANR_MEMORY_MB: ${{ inputs.memory_mb }}
     steps:
@@ -209,15 +214,18 @@ jobs:
           DROIDCTL_MAESTRO_CHECKOUT: ${{ github.workspace }}/maestro-incident
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          trial_timeout=27m
+          trial_timeout_minutes=27
           if [[ "$DROIDCTL_ANR_OBSERVE_FRAMEWORK" == true ]]; then
-            trial_timeout=14m
+            trial_timeout_minutes=14
           elif [[ "$DROIDCTL_ANR_BOOT_ONLY" == true ]]; then
-            trial_timeout=12m
+            trial_timeout_minutes=12
+          fi
+          if [[ "$DROIDCTL_ANR_REBOOT_AFTER_BOOT" == true ]]; then
+            trial_timeout_minutes=$((trial_timeout_minutes + 4))
           fi
           status=0
           mise exec -- go test ./internal/adb \
-            -run '^TestPixelLauncherANRTrial$' -count=1 -v -timeout "$trial_timeout" || status=$?
+            -run '^TestPixelLauncherANRTrial$' -count=1 -v -timeout "${trial_timeout_minutes}m" || status=$?
           if [[ -f "$DROIDCTL_ANR_EVIDENCE/maestro-exit-code" ]]; then
             read -r flow_status < "$DROIDCTL_ANR_EVIDENCE/maestro-exit-code"
             if (( flow_status != 0 )); then
