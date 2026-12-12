@@ -49,7 +49,7 @@ A macOS device-validation host was unavailable. droidctl CI runs host checks on 
 
 | Check | Result |
 | --- | --- |
-| Natural reproduction | The two Pixel 9 E2E trials below did not reproduce the original failure. |
+| Natural reproduction | One Trial E run reproduced the missing `Input/Keyboard` element. The Pixel Launcher ANR remains unverified. |
 | Induced ANR | Zero attempts |
 | Evidence | CI captured screenshots, hierarchies, and logcat on temporary runners. The historical screenshot remains the visual reference. |
 | Manual dismissal | Unverified. No input sent. |
@@ -369,6 +369,27 @@ With Pixel 9, [Android 16, 4 KB](https://github.com/gkzz/droidctl/actions/runs/4
 Both reported `en-US` as the product locale. The builds were `BE2A.250530.026.F3` and `CE2A.260420.051.A3`, respectively.
 Each passed three consecutive readiness checks with a stable PID. These E2E runs sampled readiness before installation and did not measure 120 seconds of stability.
 The tools and profile changed together. The runs leave the specific cause of the PID changes open.
+
+### Trial E guest reboot comparison
+
+Seven Pixel 9 trials used droidctl commit `4776d1d2a692` and maestro-playground commit `2798268c9468`.
+They used the Android 17 Google APIs x86-64 image with 16 KB pages (revision 8), build `CE2A.260420.051.A3`, and product locale `en-US`.
+All used Emulator 37.3.10, Platform-Tools 37.0.3, Maestro 2.12.1, the default Trial E RAM setting, and 8192 MB of userdata.
+All passed framework readiness and APK installation. Each run built its own APK and recorded a distinct SHA-256 digest.
+All APKs passed the 16 KB ZIP and x86-64 ELF alignment checks.
+
+| Guest reboot | Maestro result | Runs |
+| --- | --- | --- |
+| One reboot | 3 passed, 1 failed | Passed [48979254389](https://github.com/gkzz/droidctl/actions/runs/48979254389), [48979260156](https://github.com/gkzz/droidctl/actions/runs/48979260156), [48979265932](https://github.com/gkzz/droidctl/actions/runs/48979265932). Failed [48974778592](https://github.com/gkzz/droidctl/actions/runs/48974778592). |
+| No reboot | 3 passed | [48979251476](https://github.com/gkzz/droidctl/actions/runs/48979251476), [48979257450](https://github.com/gkzz/droidctl/actions/runs/48979257450), [48979262963](https://github.com/gkzz/droidctl/actions/runs/48979262963) |
+
+The failed run returned Maestro exit code 1 with `maestro_failure=input_keyboard_not_found`.
+Its post-flow hierarchy reported `pixel_launcher_anr=no_match`. The screen at the time of the failed action remains unknown.
+All seven runs reported `am_anr=present`, and the published summaries leave the affected process unidentified.
+The failed run saved a screenshot, hierarchy, and logcat on the runner. No downloadable artifacts remained for review.
+These runs leave the effect of a guest reboot on the Maestro failure undetermined.
+
+[Issue #21](https://github.com/gkzz/droidctl/issues/21) tracks capturing reviewable evidence near the failed action, identifying the dialog, and verifying its disappearance after manual dismissal.
 
 ### Independent command-line reproduction
 
