@@ -19,14 +19,6 @@ on:
         options:
           - go
           - adb-cli
-      avd_profile:
-        description: Hardware profile (pixel_9 requires that the SDK provide it)
-        type: choice
-        default: pixel_9-or-default
-        options:
-          - pixel_9-or-default
-          - pixel_9
-          - sdk-default
       boot_only:
         description: Check emulator readiness without building the app or running Maestro
         type: boolean
@@ -109,7 +101,6 @@ jobs:
       - name: Select the experiment and prepare its evidence directory
         env:
           SYSTEM_IMAGE: ${{ inputs.system_image }}
-          AVD_PROFILE: ${{ inputs.avd_profile }}
           DATA_PARTITION_MB: ${{ inputs.data_partition_mb }}
         run: |
           set -euo pipefail
@@ -133,22 +124,14 @@ jobs:
             *-16k) tag=google_apis_ps16k; expected_page_size=16384 ;;
             *-4k) tag=google_apis; expected_page_size=4096 ;;
           esac
-          case "$AVD_PROFILE" in
-            pixel_9-or-default) profile=pixel_9; allow_default=true ;;
-            pixel_9) profile=pixel_9; allow_default=false ;;
-            sdk-default) profile=; allow_default=false ;;
-            *) echo 'Invalid AVD profile comparison condition.' >&2; exit 1 ;;
-          esac
           image="system-images;$platform;$tag;x86_64"
           {
             printf 'IMAGE=%s\n' "$image"
             printf 'DROIDCTL_ANR_ANDROID_VERSION=%s\n' "$android_version"
             printf 'DROIDCTL_ANR_EXPECTED_PAGE_SIZE=%s\n' "$expected_page_size"
-            printf 'DROIDCTL_ANR_AVD_PROFILE=%s\n' "$profile"
-            printf 'DROIDCTL_ANR_ALLOW_DEFAULT_PROFILE=%s\n' "$allow_default"
           } >> "$GITHUB_ENV"
-          printf 'Research environment: backend=%s image=%s expected_page_size=%s avd_profile=%s\n' \
-            "$DROIDCTL_ANR_RESEARCH_BACKEND" "$image" "$expected_page_size" "$AVD_PROFILE"
+          printf 'Research environment: backend=%s image=%s expected_page_size=%s\n' \
+            "$DROIDCTL_ANR_RESEARCH_BACKEND" "$image" "$expected_page_size"
           mkdir -m 700 -p "$RUNNER_TEMP/pixel-launcher-anr"
           evidence="$RUNNER_TEMP/pixel-launcher-anr/run-$GITHUB_RUN_ID-attempt-$GITHUB_RUN_ATTEMPT"
           [[ ! -e "$evidence" && ! -L "$evidence" ]] || {
@@ -165,7 +148,6 @@ jobs:
       - uses: ./.github/actions/setup-emulator-host
       - name: Select Android command-line tools for the Pixel 9 trial
         id: pixel_tools
-        if: inputs.avd_profile == 'pixel_9'
         run: |
           set -euo pipefail
           tools="$ANDROID_HOME/cmdline-tools"
@@ -186,19 +168,19 @@ jobs:
             exit 1
           }
           echo "directory=$directory" >> "$GITHUB_OUTPUT"
+          echo "DROIDCTL_ANR_SDKMANAGER=$tools/$directory/bin/sdkmanager" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-android-emulator
         with:
-          command-line-tools: ${{ steps.pixel_tools.outputs.directory || 'latest' }}
+          command-line-tools: ${{ steps.pixel_tools.outputs.directory }}
           image: ${{ env.IMAGE }}
           avd-name: ${{ env.DROIDCTL_ANR_AVD }}
           android-user-home: ${{ runner.temp }}/android-anr-${{ github.run_id }}-${{ github.run_attempt }}
-          profile: ${{ env.DROIDCTL_ANR_AVD_PROFILE }}
-          allow-default-profile: ${{ env.DROIDCTL_ANR_ALLOW_DEFAULT_PROFILE }}
+          profile: pixel_9
           install-sdk: "true"
       - name: Record selected SDK packages
         run: |
           set -euo pipefail
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list_installed |
+          "$DROIDCTL_ANR_SDKMANAGER" --list_installed |
             awk -F '[[:space:]]*[|][[:space:]]*' -v image="$IMAGE" '
               { sub(/^[[:space:]]+/, "", $1) }
               ($1 == image || $1 == "emulator" || $1 == "platform-tools") &&
@@ -251,8 +233,7 @@ jobs:
           java -version
           printf 'JAVA_HOME=%s\n' "$JAVA_HOME" >> "$GITHUB_ENV"
           printf '%s\n' "$JAVA_HOME/bin" >> "$GITHUB_PATH"
-          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          "$sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+          "$DROIDCTL_ANR_SDKMANAGER" --install 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
           export MISE_CONFIG_FILE="$PWD/.config/mise/config.toml"
           mise trust --yes "$MISE_CONFIG_FILE"
           mise install --locked maestro

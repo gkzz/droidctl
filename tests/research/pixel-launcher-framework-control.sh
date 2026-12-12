@@ -14,7 +14,7 @@ mkdir -m 700 -- "$evidence"
 
 adb_bin=$ANDROID_HOME/platform-tools/adb
 emulator_bin=$ANDROID_HOME/emulator/emulator
-sdkmanager_bin=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+sdkmanager_bin=${DROIDCTL_ANR_SDKMANAGER:-$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager}
 image_dir=$(tr ';' '/' <<< "$image" | tr -d '\n')
 image_properties=$ANDROID_HOME/$image_dir/source.properties
 avd_config=$ANDROID_AVD_HOME/$avd.avd/config.ini
