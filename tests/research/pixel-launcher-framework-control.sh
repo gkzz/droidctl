@@ -228,12 +228,20 @@ device_deadline=$((SECONDS + 600))
 while (( SECONDS < device_deadline )); do
   kill -0 "$emulator_pid" 2>/dev/null || { printf 'Owned Emulator exited before boot.\n' >&2; exit 1; }
   if adb devices -l >"$evidence/framework-control-devices.log" 2>"$evidence/framework-control-adb.stderr.log"; then
-    row=$(awk -v s="$serial" 'NR>1 && $1==s {print;exit}' "$evidence/framework-control-devices.log")
-    others=$(awk -v s="$serial" 'NR>1 && NF && $1!=s {n++} END {print n+0}' "$evidence/framework-control-devices.log")
-    if [[ $others == 0 && $row == "$serial device "* ]]; then
-      transport=$(sed -n 's/.*transport_id:\([1-9][0-9]*\).*/\1/p' <<< "$row")
-      [[ -n $transport ]] && break
-    fi
+    transport=$(awk -v serial="$serial" '
+      NR > 1 && NF {
+        devices++
+        if ($1 != serial || $2 != "device") next
+        for (i = 3; i <= NF; i++) {
+          if ($i ~ /^transport_id:[1-9][0-9]*$/) {
+            ids++
+            id = substr($i, 14)
+          }
+        }
+      }
+      END { if (devices == 1 && ids == 1) print id }
+    ' "$evidence/framework-control-devices.log")
+    [[ -n $transport ]] && break
   fi
   sleep 1
 done
