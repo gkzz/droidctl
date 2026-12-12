@@ -131,7 +131,7 @@ command -v ss >/dev/null || { printf 'ss is required to verify private ADB liste
 # Start and own a dedicated ADB server before making client requests.
 export ANDROID_ADB_SERVER_PORT=15037 ANDROID_ADB_SERVER_ADDRESS=127.0.0.1
 export ADB_SERVER_SOCKET=tcp:127.0.0.1:15037 ADB_MDNS_AUTO_CONNECT=''
-setsid "$adb_bin" -L tcp:127.0.0.1:15037 server nodaemon \
+setsid "$adb_bin" -L tcp:15037 server nodaemon \
   >"$evidence/framework-control-adb-server.stdout.log" \
   2>"$evidence/framework-control-adb-server.stderr.log" &
 adb_server_pid=$!
