@@ -69,6 +69,15 @@ droidctl never requests a server restart or reconnect, reboots a device, force-s
 
 Test exact argument vectors, validation of shell inputs, binary output, temporary path collisions, cleanup, and subprocess failures with a fake runner. See [Appium research](../research/appium.md) and the [ADB decision](../adr/0002-wrap-adb-executable.md).
 
+## Polling and retries
+
+The proposed [health wait](health.md) command may repeat read-only probes on the selected transport within its deadline.
+Stop on cancellation or loss of target identity. Preserve the first failure even if a later probe succeeds.
+A failed probe never authorizes reconnecting or restarting the server.
+
+Do not automatically replay state-changing operations after an error or an uncertain result.
+This applies to dismissal input in v0.1.0 and to APK installation in the separate emulator experiments.
+
 ## List devices
 
 Resolve the executable, host, and port using the [CLI precedence](cli.md#configuration). Treat empty inherited host and port values as unset. Reject explicitly empty options. Accept ASCII hostnames and IP literals without an embedded port. Pass unscoped IPv6 literals in brackets. Accept only decimal ports from 1 through 65535. Check the effective configuration before invoking the runner.
