@@ -2,6 +2,48 @@ name: Pixel Launcher ANR research
 
 on:
   workflow_dispatch:
+    inputs:
+      boot_only:
+        description: Check emulator readiness without building the app or running Maestro
+        type: boolean
+        default: false
+      boot_trial:
+        description: Launch configuration (A is the transport experiment baseline)
+        type: choice
+        default: B
+        options:
+          - A
+          - B
+          - C
+          - D
+          - E
+      framework_readiness:
+        description: Wait for three consecutive healthy Android framework samples
+        type: boolean
+        default: true
+      reboot_after_boot:
+        description: Reboot the dedicated Android guest once after the initial boot
+        type: boolean
+        default: false
+      observe_framework:
+        description: Sample Android framework health for 120 seconds after boot (requires boot_only)
+        type: boolean
+        default: false
+      memory_mb:
+        description: Emulator RAM in MB (default uses the boot trial setting)
+        type: choice
+        default: "default"
+        options:
+          - "default"
+          - "2048"
+          - "4096"
+      data_partition_mb:
+        description: AVD userdata size in MB (default uses the SDK setting)
+        type: choice
+        default: "8192"
+        options:
+          - "8192"
+          - "default"
 
 permissions:
   contents: read
@@ -9,15 +51,22 @@ permissions:
 jobs:
   unicode-trial:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 49
     env:
       IMAGE: system-images;android-37.0;google_apis_ps16k;x86_64
       DROIDCTL_ANR_AVD: droidctl-pixel-launcher-anr
+      DROIDCTL_ANR_BOOT_ONLY: ${{ inputs.boot_only }}
+      DROIDCTL_ANR_BOOT_TRIAL: ${{ inputs.boot_trial }}
+      DROIDCTL_ANR_FRAMEWORK_READINESS: ${{ inputs.framework_readiness }}
+      DROIDCTL_ANR_REBOOT_AFTER_BOOT: ${{ inputs.reboot_after_boot }}
+      DROIDCTL_ANR_OBSERVE_FRAMEWORK: ${{ inputs.observe_framework }}
+      DROIDCTL_ANR_MEMORY_MB: ${{ inputs.memory_mb }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
+        if: ${{ !inputs.boot_only }}
         with:
           repository: gkzz/maestro-playground
           ref: 2798268c9468b14be320d7a1126c7cee7eaf3bc3
@@ -26,6 +75,10 @@ jobs:
       - name: Prepare evidence directory
         run: |
           set -euo pipefail
+          if [[ "$DROIDCTL_ANR_OBSERVE_FRAMEWORK" == true && "$DROIDCTL_ANR_BOOT_ONLY" != true ]]; then
+            echo 'observe_framework requires boot_only.' >&2
+            exit 1
+          fi
           mkdir -m 700 -p "$RUNNER_TEMP/pixel-launcher-anr"
           evidence="$RUNNER_TEMP/pixel-launcher-anr/run-$GITHUB_RUN_ID-attempt-$GITHUB_RUN_ATTEMPT"
           [[ ! -e "$evidence" && ! -L "$evidence" ]] || {
@@ -42,11 +95,49 @@ jobs:
         with:
           image: ${{ env.IMAGE }}
           avd-name: ${{ env.DROIDCTL_ANR_AVD }}
-          android-user-home: ${{ runner.temp }}/android-anr
+          android-user-home: ${{ runner.temp }}/android-anr-${{ github.run_id }}-${{ github.run_attempt }}
           profile: pixel_9
           allow-default-profile: "true"
           install-sdk: "true"
+      - name: Configure the dedicated AVD data partition
+        env:
+          DATA_PARTITION_MB: ${{ inputs.data_partition_mb }}
+        run: |
+          set -euo pipefail
+          avd="$ANDROID_AVD_HOME/$DROIDCTL_ANR_AVD.avd"
+          config="$avd/config.ini"
+          test -f "$config"
+          for image in userdata-qemu.img userdata-qemu.img.qcow2; do
+            if [[ -e "$avd/$image" || -L "$avd/$image" ]]; then
+              echo 'Expected a fresh AVD without a runtime userdata image.' >&2
+              exit 1
+            fi
+          done
+          partition_size() {
+            awk -F= '
+              $1 == "disk.dataPartition.size" && $2 ~ /^[0-9]+[kKmMgGtT]?$/ { value = $2 }
+              END { print value == "" ? "unavailable" : value }
+            ' "$config"
+          }
+          printf 'AVD disk.dataPartition.size from SDK: %s\n' "$(partition_size)"
+          case "$DATA_PARTITION_MB" in
+            default) ;;
+            8192)
+              sed -i '/^disk[.]dataPartition[.]size=/d' "$config"
+              printf 'disk.dataPartition.size=%sM\n' "$DATA_PARTITION_MB" >> "$config"
+              test "$(partition_size)" = "${DATA_PARTITION_MB}M"
+              ;;
+            *) echo 'Invalid AVD data partition comparison condition.' >&2; exit 1 ;;
+          esac
+          printf 'AVD disk.dataPartition.size before boot: %s\n' "$(partition_size)"
+          seed="$ANDROID_HOME/${IMAGE//;/\/}/userdata.img"
+          seed_bytes=unavailable
+          if [[ -f "$seed" ]]; then
+            seed_bytes=$(stat -c %s -- "$seed")
+          fi
+          printf 'SDK userdata seed: file_bytes=%s\n' "$seed_bytes"
       - name: Prepare the incident app and Maestro
+        if: ${{ !inputs.boot_only }}
         working-directory: maestro-incident
         timeout-minutes: 16
         run: |
@@ -62,14 +153,79 @@ jobs:
           mise install --locked maestro
           bash setup/flutter-install.sh
           make build-demo-app
-      - name: Observe the first Unicode flow attempt
+      - name: Inspect APK alignment
+        if: ${{ !inputs.boot_only }}
+        continue-on-error: true
+        timeout-minutes: 2
+        working-directory: maestro-incident
+        run: |
+          apk=e2e/apps/demo_app.apk
+          zipalign="$ANDROID_HOME/build-tools/36.0.0/zipalign"
+          readelf="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          if [[ -s "$apk" ]] && "$zipalign" -c -P 16 4 "$apk" >/dev/null 2>&1; then
+            printf 'APK 16 KB ZIP alignment: valid\n'
+          else
+            printf 'APK 16 KB ZIP alignment: invalid or unavailable\n'
+          fi
+
+          lib_list=$(mktemp)
+          lib_file=$(mktemp)
+          elf_report=$(mktemp)
+          trap 'rm -f "$lib_list" "$lib_file" "$elf_report"' EXIT
+          if [[ -s "$apk" && -x "$readelf" ]] && unzip -Z1 "$apk" 'lib/x86_64/*.so' >"$lib_list" 2>/dev/null; then
+            checked=0
+            compatible=0
+            while IFS= read -r lib; do
+              [[ -n "$lib" ]] || continue
+              checked=$((checked + 1))
+              : >"$elf_report"
+              if unzip -p "$apk" "$lib" >"$lib_file" 2>/dev/null &&
+                "$readelf" -lW "$lib_file" >"$elf_report" 2>/dev/null; then
+                alignments=$(awk '$1 == "LOAD" { print $NF }' "$elf_report")
+                lib_ok=true
+                if [[ -z "$alignments" ]]; then
+                  lib_ok=false
+                else
+                  while IFS= read -r alignment; do
+                    if [[ ! "$alignment" =~ ^0x[[:xdigit:]]+$ ]] ||
+                      (( 16#${alignment#0x} < 16384 )); then
+                      lib_ok=false
+                    fi
+                  done <<<"$alignments"
+                fi
+                [[ "$lib_ok" == true ]] && compatible=$((compatible + 1))
+              fi
+            done <"$lib_list"
+            if (( checked > 0 )); then
+              printf 'x86_64 native libraries with 16 KB ELF LOAD alignment: %s/%s\n' "$compatible" "$checked"
+            else
+              printf 'x86_64 native libraries: none found\n'
+            fi
+          else
+            printf 'x86_64 native library alignment: unavailable\n'
+          fi
+      - name: Record host capacity before boot
+        run: |
+          awk '/^MemAvailable:/ { printf "Host available memory: %s KiB\n", $2 }' /proc/meminfo
+          printf 'Available disk space on AVD filesystem (KiB): '
+          df -k --output=avail "$ANDROID_AVD_HOME" | awk 'NR == 2 { print $1 }'
+      - name: Run the emulator boot and optional Unicode trial
         env:
           DROIDCTL_MAESTRO_CHECKOUT: ${{ github.workspace }}/maestro-incident
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          trial_timeout_minutes=27
+          if [[ "$DROIDCTL_ANR_OBSERVE_FRAMEWORK" == true ]]; then
+            trial_timeout_minutes=14
+          elif [[ "$DROIDCTL_ANR_BOOT_ONLY" == true ]]; then
+            trial_timeout_minutes=12
+          fi
+          if [[ "$DROIDCTL_ANR_REBOOT_AFTER_BOOT" == true ]]; then
+            trial_timeout_minutes=$((trial_timeout_minutes + 4))
+          fi
           status=0
           mise exec -- go test ./internal/adb \
-            -run '^TestPixelLauncherANRTrial$' -count=1 -v -timeout 27m || status=$?
+            -run '^TestPixelLauncherANRTrial$' -count=1 -v -timeout "${trial_timeout_minutes}m" || status=$?
           if [[ -f "$DROIDCTL_ANR_EVIDENCE/maestro-exit-code" ]]; then
             read -r flow_status < "$DROIDCTL_ANR_EVIDENCE/maestro-exit-code"
             if (( flow_status != 0 )); then

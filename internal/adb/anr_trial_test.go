@@ -14,6 +14,519 @@ import (
 	"time"
 )
 
+func TestANRSetupFailureDiagnostic(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the ANR research trial requires Linux")
+	}
+	bin := t.TempDir()
+	for name, script := range map[string]string{
+		"git": "printf '%s\\n' 2798268c9468b14be320d7a1126c7cee7eaf3bc3",
+		"adb": `if [ "$1" = devices ]; then
+  id=1
+  if { [ "$TEST_INSTALL_CASE" = metadata-transport-replaced ] && [ -f "$DROIDCTL_ANR_EVIDENCE/metadata-failure-ran" ]; } ||
+    { [ "$TEST_INSTALL_CASE" = install-transport-replaced ] && [ -f "$DROIDCTL_ANR_EVIDENCE/install.log" ]; }; then
+    id=2
+  fi
+  if [ "$TEST_INSTALL_CASE" = metadata-transport-lost ] && [ -f "$DROIDCTL_ANR_EVIDENCE/metadata-failure-ran" ]; then
+    printf 'List of devices attached\n'
+  else
+    printf 'List of devices attached\nemulator-5554 device transport_id:%s\n' "$id"
+  fi
+elif [ "${3:-}" = install ]; then
+  if [ "$#" -ne 5 ] || [ "$1" != -t ] || [ "$2" != 1 ] || [ "$4" != -r ] || [ "$5" != e2e/apps/demo_app.apk ]; then
+    exit 99
+  fi
+  install_count=0
+  if [ -f "$DROIDCTL_ANR_EVIDENCE/install-invocation-count" ]; then
+    read -r install_count < "$DROIDCTL_ANR_EVIDENCE/install-invocation-count"
+  fi
+  install_count=$((install_count + 1))
+  printf '%s\n' "$install_count" > "$DROIDCTL_ANR_EVIDENCE/install-invocation-count"
+  printf '%s' "$TEST_INSTALL_OUTPUT" >&2
+  exit "$TEST_INSTALL_STATUS"
+elif [ "${3:-}" = shell ]; then
+  case "$4:${5:-}" in
+    am:get-config) stage=am_get_config ;;
+    getprop:persist.sys.locale) stage=getprop_persist.sys.locale ;;
+    wm:size) stage=wm_size ;;
+    wm:density) stage=wm_density ;;
+    *) stage= ;;
+  esac
+  fail_metadata=0
+  case "$TEST_INSTALL_CASE:$stage" in
+    metadata-multiple:wm_size|metadata-multiple:wm_density|metadata-multiple:getprop_persist.sys.locale)
+      fail_metadata=1
+      ;;
+    metadata-am_get_config:am_get_config|metadata-wm_size:wm_size|metadata-wm_density:wm_density|metadata-transport-replaced:am_get_config|metadata-transport-lost:am_get_config|metadata-diagnostic-failed:wm_size|metadata-system-server-changed:wm_size)
+      if [ ! -f "$DROIDCTL_ANR_EVIDENCE/metadata-failure-ran" ]; then
+        fail_metadata=1
+        : > "$DROIDCTL_ANR_EVIDENCE/metadata-failure-ran"
+      fi
+      ;;
+  esac
+  if [ "$fail_metadata" = 1 ]; then
+    if [ "$stage" = am_get_config ]; then
+      printf 'config: private partial output\n'
+      printf 'cmd: Failure calling service activity: Broken pipe (32)\n'
+    else
+      printf 'cmd: Failure calling service window: Broken pipe (32)\n'
+    fi
+    printf 'private metadata error\n' >&2
+    exit "${TEST_METADATA_FAILURE_STATUS:-224}"
+  fi
+  if [ "$TEST_INSTALL_CASE" = metadata-diagnostic-failed ] &&
+    { [ "$4" = service ] || [ "$4" = logcat ]; }; then
+    printf 'private diagnostic error\n' >&2
+    exit 73
+  fi
+  case "$4" in
+    *MEMINFO_BEGIN*)
+      if [ "$TEST_INSTALL_CASE" = malformed-memory ]; then
+        printf 'PID=4242\nPM=package:/system/framework/framework-res.apk\nMEMINFO_BEGIN\nMemTotal: private detail kB\nMemAvailable: -1 kB\nMemFree: 12 kB\nSwapTotal: 65536 kB\nSwapFree: 32768 kB\nMEMINFO_END\nPSI_BEGIN\nsome avg10=private avg60=1.00 avg300=1.00 total=5\nPSI_END\nZYGOTE=running\nSERVICEMANAGER=running\n'
+      else
+        printf 'PID=4242\nPM=package:/system/framework/framework-res.apk\nMEMINFO_BEGIN\nMemTotal: 2097152 kB\nMemAvailable: 123456 kB\nMemFree: 65432 kB\nSwapTotal: 65536 kB\nSwapFree: 32768 kB\nMEMINFO_END\nPSI_BEGIN\nsome avg10=0.10 avg60=0.20 avg300=0.30 total=12345\nfull avg10=0.01 avg60=0.02 avg300=0.03 total=6789\nPSI_END\nZYGOTE=running\nSERVICEMANAGER=running\n'
+      fi
+      ;;
+    'service check activity') printf 'Service activity: found\n' ;;
+    'service check package') printf 'Service package: found\n' ;;
+    'service check window') printf 'Service window: found\n' ;;
+    'pm path android') printf 'package:/system/framework/framework-res.apk\n' ;;
+    'dmesg | tail -n 500')
+      if [ "$TEST_INSTALL_CASE" = kernel-unavailable ]; then
+        printf 'private dmesg denied\n' >&2
+        exit 1
+      fi
+      printf 'Out of memory: Killed process 5252 (system_server) score 900 or sacrifice child\n'
+      ;;
+    'logcat -b kernel -d -t 500 -v brief')
+      printf 'private kernel fallback detail\n' >&2
+      exit 1
+      ;;
+    'logcat -b system -d -t 500 -v brief') printf 'E/lmkd: Kill private process detail\n' ;;
+    'logcat -b crash -d -t 500 -v brief') printf 'FATAL EXCEPTION IN SYSTEM PROCESS private crash detail\n' ;;
+    'logcat -b events -d -t 500 -v brief'|'logcat -b main -d -t 500 -v brief') printf 'private harmless log detail\n' ;;
+  esac
+  case "$4" in
+    pidof)
+      if [ "$TEST_INSTALL_CASE" = metadata-system-server-changed ] &&
+        [ -f "$DROIDCTL_ANR_EVIDENCE/metadata-failure-ran" ]; then
+        printf '5252\n'
+      else
+        printf '4242\n'
+      fi
+      ;;
+    service) printf 'Service %s: found\n' "$6" ;;
+    cat)
+      case "$5" in
+        /proc/meminfo)
+          if [ "$TEST_INSTALL_CASE" = malformed-memory ]; then
+            printf 'MemTotal: private detail kB\nMemAvailable: -1 kB\nMemFree: 12 kB\nSwapTotal: 4 kB\nSwapFree: 5 kB\n'
+          else
+            printf 'MemTotal: 2097152 kB\nMemAvailable: 123456 kB\nMemFree: 65432 kB\nSwapTotal: 65536 kB\nSwapFree: 32768 kB\n'
+          fi
+          ;;
+        /proc/pressure/memory)
+          if [ "$TEST_INSTALL_CASE" = malformed-memory ]; then
+            printf 'some avg10=private avg60=1.00 avg300=1.00 total=5\n'
+          else
+            printf 'some avg10=0.10 avg60=0.20 avg300=0.30 total=12345\nfull avg10=0.01 avg60=0.02 avg300=0.03 total=6789\n'
+          fi
+          ;;
+      esac
+      ;;
+    getprop)
+      case "$5" in
+        sys.boot_completed) printf '1\n' ;;
+        init.svc.zygote|init.svc.servicemanager) printf 'running\n' ;;
+      esac
+      ;;
+    wm)
+      case "$5" in
+        size) printf 'Physical size: 320x640\n' ;;
+        density) printf 'Physical density: 160\n' ;;
+      esac
+      ;;
+    "stat -f -c '%a %S %s %b %f %c %d' /data")
+      [ "$#" -eq 4 ] || exit 99
+      case "$TEST_INSTALL_CASE" in
+        offline) printf 'private stat error\n' >&2; exit 81 ;;
+        df-command-failed) printf '0 4096 16384 2000000 0 10000 9000\n'; exit 73 ;;
+        df-parse-failed) printf '0 0 16384 2000000 0 10000 9000\n'; exit 0 ;;
+        pm-storage) printf '0 4096 16384 2000000 0 10000 0\n'; exit 0 ;;
+      esac
+      printf '8192 4096 16384 2000000 10000 10000 9000\r\n'
+      ;;
+    df|pm|getconf)
+      if [ "$TEST_INSTALL_CASE" = offline ] && [ "$4" = pm ] && [ -f "$DROIDCTL_ANR_EVIDENCE/install.log" ]; then
+        printf 'package:/system/framework/framework-res.apk\n'
+        exit 0
+      fi
+      if [ "$TEST_INSTALL_CASE" = offline ]; then
+        printf 'private guest diagnostic error\n' >&2
+        exit 81
+      fi
+      case "$4" in
+        df)
+          case "$TEST_INSTALL_CASE" in
+            df-timeout) printf 'private df timeout\n' >&2; exit 124 ;;
+            df-command-failed) printf 'private df failure\n' >&2; exit 73 ;;
+            df-parse-failed) printf 'unexpected private df format\n'; exit 0 ;;
+            pm-storage) exit 124 ;;
+          esac
+          printf 'Filesystem 1K-blocks Used Available Use%% Mounted on\n/private/device 123456 10000 113456 9%% /data\n'
+          ;;
+        pm) printf 'package:/private/framework.apk\n' ;;
+        getconf) printf '16384\n' ;;
+      esac
+      ;;
+  esac
+elif [ "${3:-}" = logcat ]; then
+  if [ "${5:-}" = crash ]; then
+    printf 'FATAL EXCEPTION IN SYSTEM PROCESS: private crash detail\n'
+  elif [ "${5:-}" = system ]; then
+    printf 'E/PackageInstallerSession( 42): private session detail\nE/installd( 42): private install detail\nE/StorageManager( 42): no space left on device private detail\nE/system_server( 42): private framework detail\n'
+  fi
+fi`,
+		"timeout": `shift
+if [ "$1" = -k ]; then shift 2; fi
+shift
+exec "$@"`,
+		"make": "exit 2",
+		"mise": "exit 42",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, output, want, evidence string
+		status                       int
+		override, missing            bool
+	}{
+		{"install-succeeded", "Success", "Maestro version verification failed.", "", 42, false, false},
+		{"malformed-memory", "synthetic install error", "APK installation failed (adb install, exit=1, reason=unclassified).", "", 1, false, false},
+		{"kernel-unavailable", "synthetic install error", "APK installation failed (adb install, exit=1, reason=unclassified).", "", 1, false, false},
+		{"package-manager", "adb: failed to install /private/example.apk: Failure [INSTALL_FAILED_NO_MATCHING_ABIS: private message]", "APK installation failed (adb install, exit=1, reason=INSTALL_FAILED_NO_MATCHING_ABIS).", "mode=unknown pm_response=failure pm_code=INSTALL_FAILED_NO_MATCHING_ABIS log_state=nonempty", 1, false, false},
+		{"unknown-code", "adb: failed to install /private/example.apk: Failure [INSTALL_FAILED_PRIVATE_MESSAGE]", "APK installation failed (adb install, exit=1, reason=pm_failure_other).", "mode=unknown pm_response=failure pm_code=unknown log_state=nonempty", 1, false, false},
+		{"unrecognized", "private unrecognized text", "APK installation failed (adb install, exit=1, reason=unclassified).", "mode=unknown pm_response=unobserved pm_code=unknown log_state=nonempty", 1, false, false},
+		{"broken-pipe", "Performing Streamed Install\nadb: error: Broken pipe\nFailure [INSTALL_FAILED_INTERNAL_ERROR: private detail]", "APK installation failed (adb install, exit=1, reason=broken_pipe).", "mode=streamed pm_response=failure pm_code=INSTALL_FAILED_INTERNAL_ERROR log_state=nonempty", 1, false, false},
+		{"pm-storage", "Performing Streamed Install\r\nadb: failed to install /private/example.apk: \r\nException occurred while executing 'install':\r\njava.lang.IllegalStateException: java.io.IOException: Requested internal only, but not enough space for private app\r\n\tat com.android.server.pm.PackageInstallerService.createSessionInternal(PackageInstallerService.java:123)\r\nCaused by: java.io.IOException: no space left on device private path\r\n", "APK installation failed (adb install, exit=1, reason=pm_exception).", "pm_operation=install pm_exception_class=illegal_state pm_install_stage=create_session pm_cause=no_space pm_cause_class=io", 1, false, false},
+		{"pm-allocation", "Exception occurred while executing 'install':\nandroid.os.ParcelableException: java.io.IOException: No special requests, but no room on allowed volumes. private detail\n\tat com.android.server.pm.PackageInstallerService.createSessionInternal(PackageInstallerService.java:123)\n", "APK installation failed (adb install, exit=1, reason=pm_exception).", "storage_signal=allocation", 1, false, false},
+		{"enospc", "adb: failed to write: ENOSPC private detail\n", "APK installation failed (adb install, exit=1, reason=no_space).", "storage_signal=enospc", 1, false, false},
+		{"pm-security", "Exception occurred while executing 'install-write':\njava.lang.SecurityException: Neither user 1234 nor current process has private permission\n\tat com.android.server.pm.PackageManagerShellCommand.runInstallWrite(PackageManagerShellCommand.java:67)", "APK installation failed (adb install, exit=1, reason=pm_exception).", "pm_operation=install_write pm_exception_class=security pm_install_stage=write_split pm_cause=permission_denied pm_cause_class=unknown", 1, false, false},
+		{"pm-unknown", "Exception occurred while executing 'install-commit':\r\ncom.example.PrivateFailure: private detail\r\n\tat private.Stack.frame(Private.java:1)\r\nCaused by: private.UnknownCause: private cause\r\n", "APK installation failed (adb install, exit=1, reason=pm_exception).", "pm_operation=install_commit pm_exception_class=unknown pm_install_stage=unknown pm_cause=unknown pm_cause_class=unknown", 1, false, false},
+		{"offline", "adb: error: device offline", "APK installation failed (adb install, exit=1, reason=device_offline).", "mode=unknown pm_response=unobserved pm_code=unknown log_state=nonempty", 1, false, false},
+		{"timeout", "", "APK installation failed (adb install, exit=124, reason=timeout).", "mode=unknown pm_response=unobserved pm_code=unknown log_state=empty", 124, false, false},
+		{"df-timeout", "install failed", "APK installation failed (adb install, exit=1, reason=unclassified).", "mode=unknown pm_response=unobserved pm_code=unknown log_state=nonempty", 1, false, false},
+		{"df-command-failed", "install failed", "APK installation failed (adb install, exit=1, reason=unclassified).", "mode=unknown pm_response=unobserved pm_code=unknown log_state=nonempty", 1, false, false},
+		{"df-parse-failed", "install failed", "APK installation failed (adb install, exit=1, reason=unclassified).", "mode=unknown pm_response=unobserved pm_code=unknown log_state=nonempty", 1, false, false},
+		{"install-transport-replaced", "synthetic install error", "APK installation failed (adb install, exit=1, reason=unclassified).", "mode=unknown pm_response=unobserved pm_code=unknown log_state=nonempty", 1, false, false},
+		{"local-override", "", "APK installation blocked by local/android.env.", "", 1, true, false},
+		{"missing-apk", "", "APK installation blocked: demo_app.apk is missing, empty, or unreadable.", "", 1, false, true},
+		{"metadata-am_get_config", "synthetic install error", "APK installation failed (adb install, exit=1, reason=unclassified).", "metadata_status=partial metadata_failure_count=1 metadata_first_failure=am_get_config", 1, false, false},
+		{"metadata-transport-replaced", "synthetic install error", "Dedicated AVD transport verification failed before installation.", "", 1, false, false},
+		{"metadata-transport-lost", "synthetic install error", "Dedicated AVD transport verification failed before installation.", "", 1, false, false},
+		{"metadata-wm_size", "install error after metadata", "APK installation failed (adb install, exit=1, reason=unclassified).", "metadata_status=partial metadata_failure_count=1 metadata_first_failure=wm_size", 1, false, false},
+		{"metadata-wm_density", "install error after metadata", "APK installation failed (adb install, exit=1, reason=unclassified).", "metadata_status=partial metadata_failure_count=1 metadata_first_failure=wm_density", 1, false, false},
+		{"metadata-multiple", "install error after metadata", "APK installation failed (adb install, exit=1, reason=unclassified).", "metadata_status=partial metadata_failure_count=3 metadata_first_failure=getprop_persist.sys.locale", 1, false, false},
+		{"metadata-diagnostic-failed", "install error after metadata", "APK installation failed (adb install, exit=1, reason=unclassified).", "Framework after metadata_failure:", 1, false, false},
+		{"metadata-system-server-changed", "install error after metadata", "APK installation failed (adb install, exit=1, reason=unclassified).", "System server: phase=metadata_failure pid=5252 pid_state=changed", 1, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkout, evidence := t.TempDir(), t.TempDir()
+			if !tc.missing {
+				apps := filepath.Join(checkout, "e2e", "apps")
+				if err := os.MkdirAll(apps, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(apps, "demo_app.apk"), []byte("synthetic APK"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.override {
+				if err := os.Mkdir(filepath.Join(checkout, "local"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(checkout, "local/android.env"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "bash", "../../tests/research/pixel-launcher-anr.sh", "127.0.0.1:5037", "emulator-5554")
+			installStatus := tc.status
+			if tc.name == "install-succeeded" {
+				installStatus = 0
+			}
+			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"),
+				"ADB_SERVER_SOCKET=tcp:127.0.0.1:5037", "ANDROID_SERIAL=emulator-5554",
+				"DROIDCTL_ANR_TRANSPORT_ID=1", "DROIDCTL_ANR_EVIDENCE="+evidence,
+				"DROIDCTL_MAESTRO_CHECKOUT="+checkout, "TEST_INSTALL_OUTPUT="+tc.output,
+				"TEST_INSTALL_STATUS="+strconv.Itoa(installStatus), "TEST_INSTALL_CASE="+tc.name)
+			out, err := cmd.CombinedOutput()
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) || exitErr.ExitCode() != tc.status {
+				t.Fatalf("want exit code %d, got %v, output %q", tc.status, err, out)
+			}
+			if !strings.Contains(string(out), tc.want) || strings.Contains(strings.ToLower(string(out)), "private") {
+				t.Errorf("want safe diagnostic %q, got %q", tc.want, out)
+			}
+			raw, err := os.ReadFile(filepath.Join(evidence, "install.log"))
+			if tc.name == "install-succeeded" {
+				for _, want := range []string{
+					"APK installation completed.",
+					"Storage install_success: stat_exit=0 stat_state=parsed total_kib=8000000 available_kib=32768",
+					"Host storage install_success:",
+					"Memory before_install: MemTotal_kib=2097152 MemAvailable_kib=123456 MemFree_kib=65432 SwapTotal_kib=65536 SwapFree_kib=32768",
+					"Memory install_success: MemTotal_kib=2097152 MemAvailable_kib=123456 MemFree_kib=65432 SwapTotal_kib=65536 SwapFree_kib=32768",
+				} {
+					if !strings.Contains(string(out), want) {
+						t.Errorf("missing storage evidence %q", want)
+					}
+				}
+			}
+			if tc.name == "broken-pipe" {
+				for _, want := range []string{
+					"Memory before_install: MemTotal_kib=2097152 MemAvailable_kib=123456 MemFree_kib=65432 SwapTotal_kib=65536 SwapFree_kib=32768",
+					"Memory install_failure: MemTotal_kib=2097152 MemAvailable_kib=123456 MemFree_kib=65432 SwapTotal_kib=65536 SwapFree_kib=32768",
+					"Framework recovery: attempts=1",
+					"pm_failures=0",
+					"result=observed",
+					"Framework recovery-01 PM: status=responded",
+					"kernel_log_source=dmesg kernel_oom=present",
+				} {
+					if !strings.Contains(string(out), want) {
+						t.Errorf("missing post-failure framework evidence %q in %q", want, out)
+					}
+				}
+				if strings.Contains(string(out), "private") {
+					t.Errorf("raw framework diagnostics escaped into job output: %q", out)
+				}
+				count, err := os.ReadFile(filepath.Join(evidence, "install-invocation-count"))
+				if err != nil || string(count) != "1\n" {
+					t.Errorf("APK install should run exactly once, count=%q err=%v", count, err)
+				}
+				for _, name := range []string{
+					"framework-before_install-guest.stdout.log",
+					"framework-install_failure-guest.stdout.log",
+					"framework-install_failure-kernel-dmesg.stdout.log",
+				} {
+					if _, err := os.Stat(filepath.Join(evidence, name)); err != nil {
+						t.Errorf("missing private framework evidence %s: %v", name, err)
+					}
+				}
+			}
+			if tc.name == "kernel-unavailable" {
+				if !strings.Contains(string(out), "kernel_log_source=unavailable kernel_oom=unavailable") {
+					t.Errorf("unavailable kernel evidence should be distinguished from no marker: %q", out)
+				}
+				for _, name := range []string{
+					"framework-install_failure-kernel-dmesg.stderr.log",
+					"framework-install_failure-kernel-logcat.stderr.log",
+				} {
+					if raw, err := os.ReadFile(filepath.Join(evidence, name)); err != nil || !strings.Contains(string(raw), "private") {
+						t.Errorf("kernel diagnostics should remain in private evidence %s: %v", name, err)
+					}
+				}
+				if strings.Contains(string(out), "private") {
+					t.Errorf("kernel diagnostic detail escaped into job output: %q", out)
+				}
+			}
+			if tc.name == "malformed-memory" {
+				for _, want := range []string{
+					"MemTotal_kib=unavailable",
+					"MemAvailable_kib=unavailable",
+					"SwapTotal_kib=65536",
+				} {
+					if !strings.Contains(string(out), want) {
+						t.Errorf("malformed guest memory value should be unavailable, missing %q in %q", want, out)
+					}
+				}
+				if strings.Contains(string(out), "private detail") || strings.Contains(string(out), "avg10=private") {
+					t.Errorf("malformed private framework data escaped into job output: %q", out)
+				}
+			}
+			metadataFailure := strings.HasPrefix(tc.name, "metadata-")
+			transportFailure := tc.name == "metadata-transport-replaced" || tc.name == "metadata-transport-lost"
+			if tc.override || tc.missing || transportFailure {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("installer ran after transport revalidation failed: %v", err)
+				}
+			} else if err != nil || !strings.Contains(string(raw), tc.output) {
+				t.Fatalf("private install log lost the original output: %v", err)
+			}
+			if metadataFailure {
+				if tc.name != "metadata-transport-replaced" && tc.name != "metadata-transport-lost" {
+					for _, probe := range metadataProbeNames(tc.name) {
+						for _, suffix := range []string{"stdout", "stderr"} {
+							raw, err = os.ReadFile(filepath.Join(evidence, "metadata-"+probe+"."+suffix+".log"))
+							if err != nil {
+								t.Fatalf("missing private metadata %s evidence for %s: %v", suffix, probe, err)
+							}
+							if suffix == "stderr" && !strings.Contains(string(raw), "private metadata error") {
+								t.Errorf("private metadata stderr lost the original error for %s", probe)
+							}
+							if strings.Contains(string(out), "private metadata error") || strings.Contains(string(out), "Broken pipe (32)") {
+								t.Errorf("raw metadata error escaped to job output: %q", out)
+							}
+						}
+					}
+				}
+			}
+			if tc.name == "metadata-am_get_config" {
+				if !strings.Contains(string(out), "Effective Android resource configuration: unavailable") {
+					t.Errorf("want unavailable resource configuration, got %q", out)
+				}
+				raw, err = os.ReadFile(filepath.Join(evidence, "metadata-am_get_config.stdout.log"))
+				if err != nil || !strings.Contains(string(raw), "cmd: Failure calling service activity: Broken pipe (32)") {
+					t.Fatalf("private configuration log lost the original stdout: %v", err)
+				}
+				if !strings.Contains(string(out), "metadata_probe=am_get_config state=unavailable exit=224 binder_error=activity_binder_error") {
+					t.Errorf("want sanitized activity binder label, got %q", out)
+				}
+			}
+			if metadataFailure && !transportFailure {
+				status, err := os.ReadFile(filepath.Join(evidence, "metadata-status"))
+				if err != nil || string(status) != "partial\n" {
+					t.Errorf("metadata status evidence should be partial: %q, %v", status, err)
+				}
+				status, err = os.ReadFile(filepath.Join(evidence, "apk-install-status"))
+				if err != nil || string(status) != "failed\n" {
+					t.Errorf("metadata failure should not replace the APK install failure status: %q, %v", status, err)
+				}
+				if !strings.Contains(string(out), "metadata_status=partial") || !strings.Contains(string(out), "metadata_failure_count=") {
+					t.Errorf("metadata status summary missing: %q", out)
+				}
+			}
+			if !metadataFailure && !tc.override && !tc.missing && tc.name != "install-transport-replaced" {
+				metadataStatus, err := os.ReadFile(filepath.Join(evidence, "metadata-status"))
+				if err != nil || string(metadataStatus) != "complete\n" {
+					t.Errorf("successful metadata probes should be recorded independently: %q, %v", metadataStatus, err)
+				}
+				apkStatus, err := os.ReadFile(filepath.Join(evidence, "apk-install-status"))
+				wantStatus := "failed\n"
+				if installStatus == 0 {
+					wantStatus = "succeeded\n"
+				}
+				if err != nil || string(apkStatus) != wantStatus {
+					t.Errorf("APK install status should be %q: %q, %v", wantStatus, apkStatus, err)
+				}
+			}
+			if tc.name == "metadata-transport-replaced" || tc.name == "metadata-transport-lost" {
+				if !strings.Contains(string(out), "metadata_status=partial") || !strings.Contains(string(out), "Dedicated AVD transport verification failed before installation.") {
+					t.Errorf("metadata status should be retained while refusing an invalid transport: %q", out)
+				}
+				metadataStatus, err := os.ReadFile(filepath.Join(evidence, "metadata-status"))
+				if err != nil || string(metadataStatus) != "partial\n" {
+					t.Errorf("transport failure should preserve partial metadata status: %q, %v", metadataStatus, err)
+				}
+			}
+			for name, prefix := range map[string]string{
+				"df-command-failed": "Storage install_failure: stat_exit=73 stat_state=command_failed total_kib=unavailable available_kib=unavailable",
+				"df-parse-failed":   "Storage install_failure: stat_exit=0 stat_state=parse_failed total_kib=unavailable available_kib=unavailable",
+				"df-timeout":        "Storage install_failure: stat_exit=0 stat_state=parsed total_kib=8000000 available_kib=32768",
+			} {
+				if tc.name == name && !strings.Contains(string(out), prefix) {
+					t.Errorf("missing storage evidence %q", prefix)
+				}
+			}
+			if tc.name == "pm-storage" {
+				for _, want := range []string{
+					"Storage before_install: stat_exit=0 stat_state=parsed total_kib=8000000 available_kib=0 free_kib=0 free_inodes=0 block_bytes=4096 transfer_bytes=16384",
+					"Storage install_failure: stat_exit=0 stat_state=parsed total_kib=8000000 available_kib=0 free_kib=0 free_inodes=0",
+					"apk_bytes=13",
+					"storage_signal=both",
+				} {
+					if !strings.Contains(string(out), want) {
+						t.Errorf("missing storage evidence %q", want)
+					}
+				}
+			}
+			if tc.evidence != "" {
+				if !strings.Contains(string(out), "APK install evidence: elapsed_ms=") ||
+					!strings.Contains(string(out), "first_error=") || !strings.Contains(string(out), tc.evidence) {
+					t.Errorf("want install evidence %q, got %q", tc.evidence, out)
+				}
+				guest := "Guest after install failure: data_df_exit=0 data_df_state=parsed data_available_kib=113456 data_source=df page_size=16384"
+				if tc.name == "offline" {
+					guest = "Guest after install failure: data_df_exit=81 data_df_state=command_failed data_available_kib=unavailable data_source=unavailable page_size=unavailable"
+				} else if tc.name == "pm-storage" {
+					guest = "Guest after install failure: data_df_exit=124 data_df_state=timeout data_available_kib=0 data_source=stat page_size=16384"
+				} else if tc.name == "df-timeout" {
+					guest = "Guest after install failure: data_df_exit=124 data_df_state=timeout data_available_kib=32768 data_source=stat page_size=16384"
+				} else if tc.name == "df-command-failed" {
+					guest = "Guest after install failure: data_df_exit=73 data_df_state=command_failed data_available_kib=unavailable data_source=unavailable page_size=16384"
+				} else if tc.name == "df-parse-failed" {
+					guest = "Guest after install failure: data_df_exit=0 data_df_state=parse_failed data_available_kib=unavailable data_source=unavailable page_size=16384"
+				} else if tc.name == "install-transport-replaced" {
+					guest = "Guest after install failure: data_df_exit=unavailable data_df_state=transport_unavailable data_available_kib=unavailable data_source=unavailable page_size=unavailable"
+				}
+				if !strings.Contains(string(out), guest) {
+					t.Errorf("want guest diagnostics %q, got %q", guest, out)
+				}
+				if tc.name == "install-transport-replaced" {
+					if !strings.Contains(string(out), "Framework after install_failure: transport=unavailable") {
+						t.Errorf("want transport revalidation before framework probes, got %q", out)
+					}
+					if _, err := os.Stat(filepath.Join(evidence, "framework-install_failure-system-server.log")); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("framework probes ran against a replaced transport: %v", err)
+					}
+					if _, err := os.Stat(filepath.Join(evidence, "framework-recovery-01-guest.stdout.log")); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("recovery probes ran after the transport changed: %v, %q", err, out)
+					}
+					if !strings.Contains(string(out), "Framework recovery: attempts=0") {
+						t.Errorf("transport loss should leave recovery unavailable: %q", out)
+					}
+				}
+				if tc.name == "pm-storage" {
+					for _, name := range []string{"install-data-df.stdout.log", "install-data-df.stderr.log", "framework-install_failure-system-server.log", "framework-install_failure-system.log", "framework-install_failure-crash.log"} {
+						if _, err := os.Stat(filepath.Join(evidence, name)); err != nil {
+							t.Errorf("want phase-specific private evidence %s: %v", name, err)
+						}
+					}
+					if !strings.Contains(string(out), "Framework after install_failure:") ||
+						!strings.Contains(string(out), "System log after install_failure: system_server=present package_installer=present installd=present storage=present") {
+						t.Errorf("want sanitized install-failure framework state, got %q", out)
+					}
+					raw, err := os.ReadFile(filepath.Join(evidence, "framework-install_failure-system.log"))
+					if err != nil || !strings.Contains(string(raw), "private") || strings.Contains(string(out), "private") {
+						t.Errorf("want system log details confined to private evidence: %v", err)
+					}
+				}
+				if strings.HasPrefix(tc.name, "df-") || tc.name == "offline" {
+					dfErr, err := os.ReadFile(filepath.Join(evidence, "install-data-df.stderr.log"))
+					wantPrivateErr := tc.name != "df-parse-failed"
+					if err != nil || (wantPrivateErr && !strings.Contains(string(dfErr), "private")) || strings.Contains(string(out), "private df") {
+						t.Errorf("want bounded df stderr confined to private evidence: %v", err)
+					}
+					dfOut, err := os.ReadFile(filepath.Join(evidence, "install-data-df.stdout.log"))
+					if err != nil || strings.Contains(string(out), "unexpected private df format") {
+						t.Errorf("want df stdout confined to private evidence: %v", err)
+					}
+					if tc.name == "df-parse-failed" && !strings.Contains(string(dfOut), "unexpected private df format") {
+						t.Errorf("want unparseable df output in private evidence, got %q", dfOut)
+					}
+				}
+			}
+		})
+	}
+}
+
+func metadataProbeNames(testCase string) []string {
+	switch testCase {
+	case "metadata-am_get_config":
+		return []string{"am_get_config"}
+	case "metadata-wm_size", "metadata-diagnostic-failed", "metadata-system-server-changed":
+		return []string{"wm_size"}
+	case "metadata-wm_density":
+		return []string{"wm_density"}
+	case "metadata-multiple":
+		return []string{"getprop_persist.sys.locale", "wm_size", "wm_density"}
+	default:
+		return nil
+	}
+}
+
 func TestANRTrialSummary(t *testing.T) {
 	dir := t.TempDir()
 	files := map[string]string{
@@ -36,7 +549,8 @@ func TestANRTrialSummary(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := writeANRTrialSummary(dir, "failed"); err != nil {
+	framework := frameworkReadiness{attempts: 2, failures: 1, pidChanged: true}.logLine("false", 2*time.Second)
+	if err := writeANRTrialSummary(dir, "failed", framework); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "trial-summary.md"))
@@ -44,7 +558,14 @@ func TestANRTrialSummary(t *testing.T) {
 		t.Fatal(err)
 	}
 	summary := string(data)
-	for _, line := range []string{"Trial: failed", "Maestro flow exit code: 37", "UI hierarchy: collected", "Logcat: unavailable", "Maestro-generated artifacts: unavailable"} {
+	for _, line := range []string{
+		"- Framework readiness: `framework_ready=false framework_wait_ms=2000 framework_probe_attempts=2 framework_probe_failures=1 system_server_pid_changed=true`",
+		"Trial: failed",
+		"Maestro flow exit code: 37",
+		"UI hierarchy: collected",
+		"Logcat: unavailable",
+		"Maestro-generated artifacts: unavailable",
+	} {
 		if !strings.Contains(summary, line+"\n") {
 			t.Errorf("missing %q: %s", line, summary)
 		}
@@ -55,7 +576,7 @@ func TestANRTrialSummary(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(artifacts, "maestro.log"), []byte("private debug output"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeANRTrialSummary(dir, "failed"); err != nil {
+	if err := writeANRTrialSummary(dir, "failed", framework); err != nil {
 		t.Fatal(err)
 	}
 	data, err = os.ReadFile(filepath.Join(dir, "trial-summary.md"))

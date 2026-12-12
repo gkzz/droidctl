@@ -29,23 +29,58 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Fatal("the research AVD requires Linux")
 	}
+	bootOnly := os.Getenv("DROIDCTL_ANR_BOOT_ONLY") == "true"
+	rebootAfterBoot := os.Getenv("DROIDCTL_ANR_REBOOT_AFTER_BOOT") == "true"
+	observeFramework := os.Getenv("DROIDCTL_ANR_OBSERVE_FRAMEWORK") == "true"
+	if observeFramework && !bootOnly {
+		t.Fatal("DROIDCTL_ANR_OBSERVE_FRAMEWORK requires a boot-only trial")
+	}
+	waitForFramework := os.Getenv("DROIDCTL_ANR_FRAMEWORK_READINESS") == "true"
+	frameworkStatus := "disabled"
+	if waitForFramework {
+		frameworkStatus = "not_reached"
+	}
+	var frameworkStats frameworkReadiness
+	var frameworkWait time.Duration
+	options, ok := anrBootOptions(os.Getenv("DROIDCTL_ANR_BOOT_TRIAL"))
+	if !ok {
+		t.Fatal("DROIDCTL_ANR_BOOT_TRIAL must be A, B, C, D, or E")
+	}
+	memory := os.Getenv("DROIDCTL_ANR_MEMORY_MB")
+	options, ok = anrMemoryOptions(options, memory)
+	if !ok {
+		t.Fatal("DROIDCTL_ANR_MEMORY_MB must be default, 2048, or 4096")
+	}
 	evidence := os.Getenv("DROIDCTL_ANR_EVIDENCE")
-	for _, name := range []string{"DROIDCTL_ANR_EVIDENCE", "DROIDCTL_MAESTRO_CHECKOUT"} {
-		if !filepath.IsAbs(os.Getenv(name)) {
-			t.Fatalf("%s must be an absolute path", name)
-		}
+	if !filepath.IsAbs(evidence) {
+		t.Fatal("DROIDCTL_ANR_EVIDENCE must be an absolute path")
+	}
+	if !bootOnly && !filepath.IsAbs(os.Getenv("DROIDCTL_MAESTRO_CHECKOUT")) {
+		t.Fatal("DROIDCTL_MAESTRO_CHECKOUT must be an absolute path")
 	}
 	if err := os.Mkdir(evidence, 0700); err != nil {
 		t.Fatal(err)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	t.Cleanup(stop)
-	deadline := time.Now().Add(25 * time.Minute)
+	trialBudget := 25 * time.Minute
+	if rebootAfterBoot {
+		trialBudget += 4 * time.Minute
+	}
+	deadline := time.Now().Add(trialBudget)
 	if testDeadline, ok := t.Deadline(); ok && testDeadline.Add(-40*time.Second).Before(deadline) {
 		deadline = testDeadline.Add(-40 * time.Second)
 	}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	t.Cleanup(cancel)
+	var monitor anrFrameworkMonitor
+	observationStatus := "not_reached"
+	rebootStatus := "disabled"
+	if rebootAfterBoot {
+		rebootStatus = "not_reached"
+	}
+	var watchdogSummaries []string
+	var observedFor time.Duration
 	t.Cleanup(func() {
 		result := "completed"
 		switch {
@@ -56,7 +91,13 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 		case t.Failed():
 			result = "failed"
 		}
-		if err := writeANRTrialSummary(evidence, result); err != nil {
+		details := []string{"Emulator RAM argument: " + anrMemoryArgument(options), "Android reboot: " + rebootStatus}
+		if observeFramework {
+			details = append(details, fmt.Sprintf("Boot-only framework observation: `framework_observation_status=%s framework_observed_ms=%d %s`",
+				observationStatus, observedFor.Milliseconds(), monitor.counts.logLine()))
+		}
+		details = append(details, watchdogSummaries...)
+		if err := writeANRTrialSummary(evidence, result, frameworkStats.logLine(frameworkStatus, frameworkWait), details...); err != nil {
 			t.Error("write trial summary:", err)
 		}
 	})
@@ -82,18 +123,96 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 	if _, present := researchDevice(t); present {
 		t.Fatal("expected an empty research ADB server")
 	}
-	emulator := researchemulator.EmulatorCommand("emulator", avd,
-		"-gpu", "swiftshader", "-no-metrics", "-camera-back", "emulated", "-wipe-data")
+	emulator := researchemulator.EmulatorCommand("emulator", avd, options...)
 	t.Logf("emulator arguments = %q", emulator.Args[1:])
 	startResearchProcess(t, emulator)
-	id := waitForResearchDevice(t, ctx, "ANR trial boot", 10*time.Minute, true)
+	logs := anrTrialLogs{t: t, ctx: ctx, emulator: emulator.Process, evidence: evidence}
+	defer func() { watchdogSummaries = logs.finish() }()
+	coldBootDeadline := time.Now().Add(10 * time.Minute)
+	firstTransport := waitForResearchDevice(t, ctx, "ANR trial connect", time.Until(coldBootDeadline), false)
+	logs.start(firstTransport, "cold-boot")
+	id := waitForResearchDevice(t, ctx, "ANR trial boot", time.Until(coldBootDeadline), true)
+	bootReady := time.Now()
+	if id != firstTransport {
+		logs.start(id, "cold-boot-reconnected")
+	}
+	if rebootAfterBoot {
+		rebootStatus = "failed"
+		before, err := readANRGuestBoot(ctx, emulator.Process)
+		if err != nil || before.transport != id || before.bootID == "" || !before.ready {
+			t.Fatal("Could not verify the original Android boot for the reboot trial.")
+		}
+		if err := recordANRBoot(t, evidence, "before", before); err != nil {
+			t.Fatal("record Android boot before reboot:", err)
+		}
+		rebootCtx, cancelReboot := context.WithTimeout(ctx, 3*time.Minute)
+		after, err := rebootANRGuest(rebootCtx, time.Second, before,
+			func(ctx context.Context, _ uint64) error { return sendANRGuestReboot(ctx, emulator.Process, before) },
+			func(ctx context.Context) (anrGuestBoot, error) { return readANRGuestBoot(ctx, emulator.Process) },
+			func(guest anrGuestBoot) { logs.start(guest.transport, "reboot") },
+		)
+		cancelReboot()
+		if err != nil {
+			t.Fatal("Android reboot trial:", err)
+		}
+		id, bootReady = after.transport, after.readyAt
+		if err := verifyFrameworkTransport(ctx, id); err != nil {
+			t.Fatal("Verify dedicated AVD after Android reboot:", err)
+		}
+		if readANRBootID(ctx, id) != after.bootID {
+			t.Fatal("Android boot identity changed after reboot verification.")
+		}
+		if err := recordANRBoot(t, evidence, "after", after); err != nil {
+			t.Fatal("record Android boot after reboot:", err)
+		}
+		rebootStatus = "verified (boot ID changed)"
+	}
+	monitor = anrFrameworkMonitor{emulator: emulator.Process, transport: id, evidence: evidence, bootReady: bootReady}
+	var readinessErr error
+	if waitForFramework {
+		started := time.Now()
+		frameworkStats, readinessErr = monitor.wait(ctx)
+		frameworkWait = time.Since(started)
+		frameworkStatus = strconv.FormatBool(readinessErr == nil)
+	}
+	t.Log(frameworkStats.logLine(frameworkStatus, frameworkWait))
+	if observeFramework && (readinessErr == nil || errors.Is(readinessErr, context.DeadlineExceeded)) && ctx.Err() == nil {
+		const observationWindow = 120 * time.Second
+		err := monitor.observe(ctx, bootReady.Add(observationWindow))
+		observationStatus = "complete"
+		observedFor = min(time.Since(bootReady), observationWindow)
+		t.Log(monitor.counts.logLine())
+		if err != nil {
+			observationStatus = "failed"
+			t.Errorf("Boot-only framework observation: %v", err)
+		}
+	}
+	if readinessErr != nil {
+		if errors.Is(readinessErr, context.DeadlineExceeded) {
+			t.Fatal("Framework readiness timed out.")
+		}
+		t.Fatalf("Framework readiness failed: %v", readinessErr)
+	}
+	if bootOnly {
+		t.Log("Boot-only trial reached Android boot readiness")
+		return
+	}
 
 	cmd := exec.CommandContext(ctx, "bash", "../../tests/research/pixel-launcher-anr.sh", endpoint, researchSerial)
-	cmd.Env = append(os.Environ(), "DROIDCTL_ANR_TRANSPORT_ID="+strconv.FormatUint(id, 10))
+	cmd.Env = append(os.Environ(),
+		"DROIDCTL_ANR_TRANSPORT_ID="+strconv.FormatUint(id, 10),
+		"DROIDCTL_ANR_BOOT_READY_MS="+strconv.FormatInt(bootReady.UnixMilli(), 10),
+		"DROIDCTL_ANR_LAST_SERVER_PID="+monitor.counts.lastPID,
+	)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	trialErr := runANRProcess(cmd, evidence, 15*time.Second)
 	if trialErr != nil {
 		t.Errorf("ANR trial: %v", trialErr)
+	}
+	if state, _ := os.ReadFile(filepath.Join(evidence, "apk-install-status")); strings.TrimSpace(string(state)) == "failed" {
+		line := classifyANRWatchdog(ctx, "install_failure", anrWatchdogSnapshot(evidence, "install_failure")...)
+		t.Log(line)
+		logs.snapshotSummary = line
 	}
 	err = publishANRScreenshot(evidence)
 	if err == nil {
@@ -101,6 +220,134 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 	} else if trialErr == nil || !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("capture screenshot: %v", err)
 	}
+}
+
+type anrTrialLogs struct {
+	t               *testing.T
+	ctx             context.Context
+	emulator        *os.Process
+	evidence        string
+	transport       uint64
+	captures        []anrTrialLog
+	snapshotSummary string
+}
+
+type anrTrialLog struct {
+	phase string
+	*anrLogCapture
+}
+
+func (l *anrTrialLogs) start(id uint64, phase string) {
+	if len(l.captures) > 0 {
+		capture := l.captures[len(l.captures)-1]
+		if capture.anrLogCapture != nil {
+			_ = capture.stop()
+		}
+	}
+	l.transport = 0
+	if l.emulator.Signal(syscall.Signal(0)) != nil || verifyFrameworkTransport(l.ctx, id) != nil {
+		l.t.Logf("Watchdog log capture %s: transport=unavailable", phase)
+		l.captures = append(l.captures, anrTrialLog{phase: phase})
+		return
+	}
+	l.transport = id
+	capture, err := startANRLogCapture(l.ctx, id, l.evidence, phase)
+	if err != nil {
+		l.t.Logf("Watchdog log capture %s: start=unavailable", phase)
+	}
+	l.captures = append(l.captures, anrTrialLog{phase: phase, anrLogCapture: capture})
+}
+
+func (l *anrTrialLogs) finish() []string {
+	var dropbox string
+	if l.transport != 0 && l.emulator.Signal(syscall.Signal(0)) == nil && verifyFrameworkTransport(l.ctx, l.transport) == nil {
+		dropbox = recordANRWatchdogDropBox(l.ctx, l.transport, l.evidence, "final")
+	}
+	var summaries []string
+	for _, capture := range l.captures {
+		var file string
+		if capture.anrLogCapture != nil {
+			_ = capture.stop()
+			status := capture.statusLine()
+			l.t.Log(status)
+			summaries = append(summaries, "`"+status+"`")
+			if info, err := os.Stat(capture.filename); err == nil && info.Size() > 0 {
+				file = capture.filename
+			}
+		}
+		line := classifyANRWatchdog(context.WithoutCancel(l.ctx), capture.phase, file)
+		l.t.Log(line)
+		summaries = append(summaries, "`"+line+"`")
+	}
+	if l.snapshotSummary != "" {
+		summaries = append(summaries, "`"+l.snapshotSummary+"`")
+	}
+	line := classifyANRWatchdog(context.WithoutCancel(l.ctx), "dropbox", dropbox)
+	l.t.Log(line)
+	return append(summaries, "`"+line+"`")
+}
+
+func classifyANRWatchdog(parent context.Context, phase string, files ...string) string {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	args := append([]string{"../../tests/research/anr-watchdog-evidence.sh", phase}, files...)
+	raw, err := exec.CommandContext(ctx, "bash", args...).Output()
+	line := strings.TrimSpace(string(raw))
+	if err != nil || line == "" {
+		return "Watchdog evidence: phase=" + phase + " source=unavailable"
+	}
+	return line
+}
+
+func anrWatchdogSnapshot(evidence, phase string) []string {
+	files := make([]string, 0, 4)
+	for _, buffer := range []string{"main", "system", "crash", "events"} {
+		files = append(files, filepath.Join(evidence, "framework-"+phase+"-"+buffer+"-markers.stdout.log"))
+	}
+	return files
+}
+
+func anrBootOptions(trial string) ([]string, bool) {
+	switch trial {
+	case "", "A":
+		return transportBaselineOptions(), true
+	case "B":
+		return []string{"-gpu", "swiftshader", "-cores", "4", "-memory", "2048"}, true
+	case "C":
+		return []string{"-gpu", "swiftshader", "-cores", "4", "-memory", "2048", "-wipe-data"}, true
+	case "D":
+		return []string{"-gpu", "swiftshader", "-wipe-data"}, true
+	case "E":
+		return []string{"-gpu", "swiftshader", "-wipe-data", "-no-metrics", "-camera-back", "emulated"}, true
+	default:
+		return nil, false
+	}
+}
+
+func anrMemoryOptions(options []string, memory string) ([]string, bool) {
+	switch memory {
+	case "", "default":
+		return options, true
+	case "2048", "4096":
+		for i, option := range options {
+			if option == "-memory" {
+				options[i+1] = memory
+				return options, true
+			}
+		}
+		return append(options, "-memory", memory), true
+	default:
+		return nil, false
+	}
+}
+
+func anrMemoryArgument(options []string) string {
+	for i, option := range options {
+		if option == "-memory" {
+			return options[i+1] + " MB"
+		}
+	}
+	return "AVD default"
 }
 
 func runANRProcess(cmd *exec.Cmd, evidence string, grace time.Duration) error {
@@ -146,14 +393,32 @@ func killANRProcessGroup(group int) error {
 	return err
 }
 
-func writeANRTrialSummary(evidence, result string) error {
+func writeANRTrialSummary(evidence, result, framework string, details ...string) error {
 	exitStatus := "unavailable"
 	if raw, err := os.ReadFile(filepath.Join(evidence, "maestro-exit-code")); err == nil {
 		if code, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 8); err == nil {
 			exitStatus = strconv.FormatUint(code, 10)
 		}
 	}
-	summary := fmt.Sprintf("### Pixel Launcher ANR trial\n\n- Trial: %s\n- Maestro flow exit code: %s\n", result, exitStatus)
+	metadataStatus := "not reached"
+	if raw, err := os.ReadFile(filepath.Join(evidence, "metadata-status")); err == nil {
+		switch strings.TrimSpace(string(raw)) {
+		case "complete", "partial", "unavailable":
+			metadataStatus = strings.TrimSpace(string(raw))
+		}
+	}
+	installStatus := "not reached"
+	if raw, err := os.ReadFile(filepath.Join(evidence, "apk-install-status")); err == nil {
+		switch strings.TrimSpace(string(raw)) {
+		case "succeeded", "failed":
+			installStatus = strings.TrimSpace(string(raw))
+		}
+	}
+	summary := fmt.Sprintf("### Pixel Launcher ANR trial\n\n- Trial: %s\n- Metadata completeness: %s\n- APK install: %s\n- Maestro flow exit code: %s\n- ANR assessment: not assessed\n", result, metadataStatus, installStatus, exitStatus)
+	summary += fmt.Sprintf("- Framework readiness: `%s`\n", framework)
+	for _, detail := range details {
+		summary += "- " + detail + "\n"
+	}
 	for _, artifact := range []struct{ label, filename string }{
 		{"Screenshot", "screenshot.png"},
 		{"UI hierarchy", "hierarchy.xml"},

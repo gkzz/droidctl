@@ -1,0 +1,481 @@
+package adb
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+type frameworkReadiness struct {
+	attempts, failures int
+	pidChanged         bool
+}
+
+func (r frameworkReadiness) logLine(status string, elapsed time.Duration) string {
+	return fmt.Sprintf("framework_ready=%s framework_wait_ms=%d framework_probe_attempts=%d framework_probe_failures=%d system_server_pid_changed=%t",
+		status, elapsed.Milliseconds(), r.attempts, r.failures, r.pidChanged)
+}
+
+func waitForFrameworkReady(ctx context.Context, interval time.Duration, sample func(context.Context, int) (string, bool, error)) (frameworkReadiness, error) {
+	var result frameworkReadiness
+	var lastPID string
+	consecutive := 0
+	for ctx.Err() == nil {
+		result.attempts++
+		pid, ready, err := sample(ctx, result.attempts)
+		if pid != "" {
+			if lastPID != "" && pid != lastPID {
+				result.pidChanged = true
+				consecutive = 0
+			}
+			lastPID = pid
+		}
+		if !ready || err != nil || ctx.Err() != nil {
+			result.failures++
+			consecutive = 0
+		} else {
+			consecutive++
+			if consecutive == 3 {
+				return result, nil
+			}
+		}
+		if err != nil {
+			return result, err
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+	return result, ctx.Err()
+}
+
+var frameworkPID = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
+
+func verifyFrameworkTransport(parent context.Context, id uint64) error {
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	rows, err := queryResearchServer(ctx, "host:devices-l")
+	if err != nil {
+		if parent.Err() != nil {
+			return parent.Err()
+		}
+		return errors.New("dedicated AVD transport could not be queried")
+	}
+	device, present, err := decodeResearchDevice(rows)
+	if err != nil || !present || device.State != "device" || device.TransportID == nil || *device.TransportID != id {
+		return errors.New("dedicated AVD transport could not be verified")
+	}
+	return nil
+}
+
+type frameworkProbeEvidence struct {
+	Attempt   int    `json:"attempt"`
+	Probe     string `json:"probe"`
+	Status    string `json:"status"`
+	Exit      int    `json:"exit"`
+	Stdout    string `json:"stdout"`
+	Stderr    string `json:"stderr"`
+	Truncated bool   `json:"truncated"`
+	Error     string `json:"error,omitempty"`
+}
+
+type frameworkSample struct {
+	pid      string
+	healthy  bool
+	pmStatus string
+}
+
+func sampleFramework(ctx context.Context, id uint64, attempt int, evidence *json.Encoder) (frameworkSample, error) {
+	sample := frameworkSample{healthy: true, pmStatus: "not_attempted"}
+	for _, probe := range []struct {
+		name  string
+		args  []string
+		valid func(string) bool
+	}{
+		{"boot_completed", []string{"getprop", "sys.boot_completed"}, func(s string) bool { return s == "1" }},
+		{"pidof", []string{"pidof", "system_server"}, frameworkPID.MatchString},
+		{"pm", []string{"pm", "path", "android"}, func(s string) bool {
+			return strings.HasPrefix(s, "package:/") && len(s) > len("package:/")
+		}},
+	} {
+		if ctx.Err() != nil {
+			sample.healthy = false
+			return sample, ctx.Err()
+		}
+		observation := runFrameworkProbe(ctx, id, probe.args)
+		observation.Attempt, observation.Probe = attempt, probe.name
+		if observation.Status == "ok" && !probe.valid(strings.TrimSpace(observation.Stdout)) {
+			observation.Status = "invalid_output"
+		}
+		if err := evidence.Encode(observation); err != nil {
+			sample.healthy = false
+			return sample, fmt.Errorf("record framework probe: %w", err)
+		}
+		if probe.name == "pm" {
+			sample.pmStatus = observation.Status
+			if observation.Status == "timeout" && ctx.Err() != nil {
+				sample.pmStatus = "interrupted"
+			}
+		}
+		if observation.Status != "ok" {
+			sample.healthy = false
+		} else if probe.name == "pidof" {
+			sample.pid = strings.TrimSpace(observation.Stdout)
+		}
+	}
+	return sample, nil
+}
+
+type frameworkObservationCounts struct {
+	samples, pidChanges, pidUnavailable, pmFailures, pmUnobserved int
+	lastPID                                                       string
+}
+
+func (c *frameworkObservationCounts) record(sample frameworkSample) bool {
+	c.samples++
+	changed := false
+	if sample.pid == "" {
+		c.pidUnavailable++
+	} else {
+		changed = c.lastPID != "" && c.lastPID != sample.pid
+		if changed {
+			c.pidChanges++
+		}
+		c.lastPID = sample.pid
+	}
+	switch sample.pmStatus {
+	case "ok":
+	case "not_attempted", "interrupted":
+		c.pmUnobserved++
+	default:
+		c.pmFailures++
+	}
+	return changed
+}
+
+func (c frameworkObservationCounts) logLine() string {
+	return fmt.Sprintf("framework_samples=%d system_server_pid_changes=%d system_server_pid_unavailable=%d pm_probe_failures=%d pm_probe_unobserved=%d",
+		c.samples, c.pidChanges, c.pidUnavailable, c.pmFailures, c.pmUnobserved)
+}
+
+type anrFrameworkMonitor struct {
+	emulator  *os.Process
+	transport uint64
+	evidence  string
+	bootReady time.Time
+	counts    frameworkObservationCounts
+}
+
+func (m *anrFrameworkMonitor) wait(parent context.Context) (frameworkReadiness, error) {
+	ctx, cancel := context.WithTimeout(parent, 60*time.Second)
+	defer cancel()
+	log, err := m.openEvidence("framework-readiness.jsonl")
+	if err != nil {
+		return frameworkReadiness{}, err
+	}
+	encoder := json.NewEncoder(log)
+	result, err := waitForFrameworkReady(ctx, 5*time.Second, func(ctx context.Context, attempt int) (string, bool, error) {
+		sample, err := m.sample(ctx, "readiness", attempt, encoder)
+		return sample.pid, sample.healthy, err
+	})
+	return result, errors.Join(err, log.Close())
+}
+
+func (m *anrFrameworkMonitor) observe(parent context.Context, deadline time.Time) error {
+	ctx, cancel := context.WithDeadline(parent, deadline)
+	defer cancel()
+	log, err := m.openEvidence("framework-boot-observe.jsonl")
+	if err != nil {
+		return err
+	}
+	encoder := json.NewEncoder(log)
+	err = observeFramework(ctx, 5*time.Second, func(ctx context.Context, attempt int) error {
+		_, err := m.sample(ctx, "boot-observe", attempt, encoder)
+		return err
+	})
+	if errors.Is(err, context.DeadlineExceeded) && parent.Err() == nil {
+		err = nil
+	}
+	return errors.Join(err, log.Close())
+}
+
+func observeFramework(ctx context.Context, interval time.Duration, sample func(context.Context, int) error) error {
+	for attempt := 1; ctx.Err() == nil; attempt++ {
+		if err := sample(ctx, attempt); err != nil {
+			return err
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+	return ctx.Err()
+}
+
+func (m *anrFrameworkMonitor) openEvidence(name string) (*os.File, error) {
+	return os.OpenFile(filepath.Join(m.evidence, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+}
+
+func (m *anrFrameworkMonitor) sample(ctx context.Context, kind string, attempt int, encoder *json.Encoder) (frameworkSample, error) {
+	if err := m.emulator.Signal(syscall.Signal(0)); err != nil {
+		return frameworkSample{}, errors.New("owned Emulator process could not be verified")
+	}
+	if err := verifyFrameworkTransport(ctx, m.transport); err != nil {
+		return frameworkSample{}, err
+	}
+	phase := fmt.Sprintf("%s-%d", kind, attempt)
+	elapsed := time.Since(m.bootReady).Milliseconds()
+	memoryDone := make(chan struct{})
+	go func() {
+		defer close(memoryDone)
+		m.capture(ctx, phase, "sample")
+	}()
+	sample, err := sampleFramework(ctx, m.transport, attempt, encoder)
+	previousPID := m.counts.lastPID
+	changed := m.counts.record(sample)
+	if err == nil && (sample.healthy || changed) {
+		err = verifyFrameworkTransport(ctx, m.transport)
+	}
+	fmt.Printf("Framework sample: phase=%s after_boot_ms=%d system_server_pid=%s pm=%s\n",
+		phase, elapsed, availablePID(sample.pid), sample.pmStatus)
+	if changed {
+		fmt.Printf("Framework PID change: phase=%s previous_pid=%s pid=%s\n", phase, previousPID, sample.pid)
+		if err == nil {
+			m.capture(ctx, phase+"-pid-change", "restart")
+		}
+	}
+	<-memoryDone
+	return sample, err
+}
+
+func availablePID(pid string) string {
+	if pid == "" {
+		return "unavailable"
+	}
+	return pid
+}
+
+func (m *anrFrameworkMonitor) capture(ctx context.Context, phase, mode string) {
+	if ctx.Err() != nil {
+		return
+	}
+	cmd := exec.CommandContext(ctx, "bash", "../../tests/research/anr-framework-evidence.sh",
+		m.evidence, strconv.FormatUint(m.transport, 10), phase, mode)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	if err := cmd.Run(); err != nil {
+		fmt.Printf("Framework diagnostics: phase=%s mode=%s status=unavailable\n", phase, mode)
+	}
+	if mode == "restart" {
+		fmt.Println(classifyANRWatchdog(ctx, phase, anrWatchdogSnapshot(m.evidence, phase)...))
+	}
+}
+
+func runFrameworkProbe(parent context.Context, id uint64, args []string) frameworkProbeEvidence {
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	var stdout, stderr managedStderr
+	command := exec.CommandContext(ctx, "adb", append([]string{"-t", strconv.FormatUint(id, 10), "shell"}, args...)...)
+	command.Stdout, command.Stderr = &stdout, &stderr
+	// The context bounds command execution. WaitDelay also bounds inherited output pipes.
+	command.WaitDelay = 100 * time.Millisecond
+	err := command.Run()
+	observation := frameworkProbeEvidence{
+		Status: "ok", Exit: command.ProcessState.ExitCode(), Stdout: stdout.tail(), Stderr: stderr.tail(),
+		Truncated: stdout.truncated || stderr.truncated,
+	}
+	if err != nil {
+		observation.Error = err.Error()
+	}
+	switch {
+	case ctx.Err() != nil:
+		observation.Status = "interrupted"
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			observation.Status = "timeout"
+		}
+	case err != nil:
+		observation.Status = "command_failed"
+	case observation.Truncated:
+		observation.Status = "truncated"
+	}
+	return observation
+}
+
+func TestWaitForFrameworkReady(t *testing.T) {
+	type sample struct {
+		pid   string
+		ready bool
+	}
+	good := sample{"42", true}
+	restarted := sample{"43", true}
+	for _, tc := range []struct {
+		name    string
+		samples []sample
+		want    frameworkReadiness
+	}{
+		{"three healthy samples", []sample{good, good, good}, frameworkReadiness{attempts: 3}},
+		{"failed round resets streak", []sample{good, good, {"42", false}, good, good, good}, frameworkReadiness{attempts: 6, failures: 1}},
+		{"PID change resets streak", []sample{good, good, restarted, restarted, restarted}, frameworkReadiness{attempts: 5, pidChanged: true}},
+		{"PID change after failed round", []sample{good, {"", false}, restarted, restarted, restarted}, frameworkReadiness{attempts: 5, failures: 1, pidChanged: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := waitForFrameworkReady(t.Context(), 0, func(_ context.Context, attempt int) (string, bool, error) {
+				if attempt > len(tc.samples) {
+					t.Fatal("sampled after the third consecutive success")
+				}
+				s := tc.samples[attempt-1]
+				return s.pid, s.ready, nil
+			})
+			if err != nil || got != tc.want {
+				t.Fatalf("readiness = %+v, %v; want %+v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestWaitForFrameworkReadyStops(t *testing.T) {
+	t.Run("unsafe transport", func(t *testing.T) {
+		lost := errors.New("transport lost")
+		stats, err := waitForFrameworkReady(t.Context(), time.Hour, func(context.Context, int) (string, bool, error) {
+			return "", false, lost
+		})
+		if !errors.Is(err, lost) || stats.attempts != 1 || stats.failures != 1 {
+			t.Fatalf("readiness = %+v, %v; want transport failure on first attempt", stats, err)
+		}
+	})
+	t.Run("deadline during a probe", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		stats, err := waitForFrameworkReady(ctx, time.Hour, func(ctx context.Context, _ int) (string, bool, error) {
+			<-ctx.Done()
+			return "", false, nil
+		})
+		if !errors.Is(err, context.DeadlineExceeded) || stats.attempts != 1 || stats.failures != 1 {
+			t.Fatalf("readiness = %+v, %v; want timeout after the first attempt", stats, err)
+		}
+	})
+}
+
+func TestObserveFrameworkCountsSamplesAfterReadiness(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var counts frameworkObservationCounts
+	ready := frameworkSample{pid: "42", healthy: true, pmStatus: "ok"}
+	counts.record(ready) // The boot-only comparison includes the readiness window.
+	samples := []frameworkSample{
+		ready, ready, ready,
+		{pmStatus: "command_failed"}, {pid: "43", healthy: true, pmStatus: "ok"},
+		{pmStatus: "not_attempted"}, {pid: "43", healthy: true, pmStatus: "ok"},
+	}
+	err := observeFramework(ctx, 0, func(_ context.Context, attempt int) error {
+		if attempt > len(samples) {
+			t.Fatal("sampled after observation cancellation")
+		}
+		changed := counts.record(samples[attempt-1])
+		if changed != (attempt == 5) {
+			t.Errorf("attempt %d: changed = %t", attempt, changed)
+		}
+		if attempt == len(samples) {
+			cancel()
+		}
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("observe framework returned %v", err)
+	}
+	want := frameworkObservationCounts{samples: 8, pidChanges: 1, pidUnavailable: 2, pmFailures: 1, pmUnobserved: 1, lastPID: "43"}
+	if counts != want {
+		t.Errorf("observations = %+v, want %+v", counts, want)
+	}
+}
+
+func TestSampleFrameworkRecordsProbeResults(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the ANR research trial requires Linux")
+	}
+	bin := t.TempDir()
+	adb := `#!/bin/sh
+[ "$1" = -t ] && [ "$2" = 8 ] && [ "$3" = shell ] || exit 99
+case "$*" in
+  "-t 8 shell getprop sys.boot_completed")
+    if [ "$CASE" = boot_pending ]; then printf '0\r\n'; else printf '1\r\n'; fi
+    ;;
+  "-t 8 shell pidof system_server") printf '42\r\n' ;;
+  "-t 8 shell pm path android")
+    printf 'package:/system/framework/framework-res.apk\r\n'
+    if [ "$CASE" = failure ]; then printf 'private failure\n' >&2; exit 224; fi
+    ;;
+  *) exit 99 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "adb"), []byte(adb), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	for _, tc := range []struct {
+		name, bootStatus, pmStatus string
+		ready                      bool
+		pmExit                     int
+	}{
+		{"healthy", "ok", "ok", true, 0},
+		{"failure", "ok", "command_failed", false, 224},
+		{"boot_pending", "invalid_output", "ok", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CASE", tc.name)
+			var output bytes.Buffer
+			sample, err := sampleFramework(t.Context(), 8, 3, json.NewEncoder(&output))
+			if err != nil || sample.pid != "42" || sample.healthy != tc.ready || sample.pmStatus != tc.pmStatus {
+				t.Fatalf("sample = %+v, %v; want pid 42, ready %t, pm %s", sample, err, tc.ready, tc.pmStatus)
+			}
+			decoder := json.NewDecoder(&output)
+			for _, want := range []struct {
+				probe, status string
+				exit          int
+			}{
+				{"boot_completed", tc.bootStatus, 0}, {"pidof", "ok", 0}, {"pm", tc.pmStatus, tc.pmExit},
+			} {
+				var observation frameworkProbeEvidence
+				if err := decoder.Decode(&observation); err != nil {
+					t.Fatal(err)
+				}
+				if observation.Attempt != 3 || observation.Probe != want.probe ||
+					observation.Status != want.status || observation.Exit != want.exit {
+					t.Fatalf("observation = %+v; want attempt 3, probe %+v", observation, want)
+				}
+				if want.exit == 224 && observation.Stderr != "private failure\n" {
+					t.Fatalf("probe lost stderr: %q", observation.Stderr)
+				}
+			}
+			var extra frameworkProbeEvidence
+			if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+				t.Fatalf("unexpected extra probe: %+v, %v", extra, err)
+			}
+		})
+	}
+}
