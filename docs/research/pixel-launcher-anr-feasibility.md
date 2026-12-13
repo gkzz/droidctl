@@ -189,6 +189,12 @@ Both boot-only observers schedule the first sample at boot completion and later 
 They probe the PID and Package Manager concurrently with a three-second timeout per probe.
 An unavailable PID preserves the last valid PID for the next comparison.
 The main harness includes readiness samples in this schedule. Extra diagnostics can delay individual samples.
+Both runners divide the observation window into 24 five-second intervals (`scheduled_samples`).
+Each interval with a sample that started there and finished without interruption counts once toward `completed_samples`. The remaining intervals count toward `missed_samples`.
+Repeated attempts in one interval cannot fill an earlier gap. A completed sample can still report a probe failure.
+`sample_lag_ms` gives the longest delay between a scheduled start and the actual probe start.
+`pm_probe_unobserved` counts interrupted or unattempted Package Manager probes within started samples. A probe timeout within an active window counts as a failure.
+
 Take a bounded framework snapshot when a PID change is observed. The observation includes `MemTotal`, `MemAvailable`, `MemFree`, `SwapTotal`, and `SwapFree` in KiB, plus `some` and `full` memory pressure stall information (PSI) when available.
 Probe `init.svc.zygote` and `init.svc.servicemanager`. Keep bounded kernel and system log captures private, and report fixed labels for recognized OOM, low-memory-killer, watchdog, and framework markers.
 The trial samples memory and init service state before and after installation. After an install failure, it captures framework diagnostics and then observes recovery for up to 30 seconds.
@@ -270,6 +276,8 @@ The DropBox request allows up to 15 seconds and 1 MiB. A report can contain entr
 The public trial log uses allowlisted classifications for Watchdog evidence. It distinguishes related log messages, pre-timeout, full timeout, and messages that explicitly say Watchdog is killing the system process.
 A Watchdog tag alone establishes only that a related message appeared. A full timeout requires an explicit timeout or kill marker.
 The classifier reports `source=unavailable` if it finds no usable lines and `source=partial` if a read error or byte limit interrupts usable input.
+Both runners mark usable continuous logs as partial when the capture writer drops data, even if the retained file fits the classifier limit.
+The standalone control also marks usable evidence as partial when a logcat snapshot fails or exceeds its output limit.
 It also classifies blocked handlers and monitors, system_server death, zygote restart, fatal Java exceptions, and native crashes.
 Service and thread names are mapped to known categories. A marker describes evidence in a bounded capture and leaves causation unconfirmed.
 
@@ -399,11 +407,21 @@ These runs leave the effect of a guest reboot on the Maestro failure undetermine
 
 [Issue #21](https://github.com/gkzz/droidctl/issues/21) tracks capturing reviewable evidence near the failed action, identifying the dialog, and verifying its disappearance after manual dismissal.
 
+### Post-review trials on `2ea8218`
+
+The [Go runner](https://github.com/gkzz/droidctl/actions/runs/49053248761) and [ADB CLI control](https://github.com/gkzz/droidctl/actions/runs/49053251364) passed their boot-only trials.
+Both used the Pixel 9 profile, Android 17 Google APIs x86-64 with 16 KB pages, Trial B, 4096 MB RAM, and 8192 MB userdata.
+Both skipped the readiness gate and guest reboot. Each recorded 24 samples, zero PID changes, zero missing PIDs, and zero Package Manager failures.
+The control confirmed 16384-byte pages and a 120-second observation. The reviewed log excerpts did not establish the guest build and locale.
+These runs predate the interval coverage metrics and capture truncation changes. They cannot establish identical sampling density.
+A separate [Trial E run](https://github.com/gkzz/droidctl/actions/runs/49053254125) requested one guest reboot and default RAM.
+
 ### Independent command-line reproduction
 
 Use `research_backend=adb-cli` to check whether process changes occur without the main research harness.
 The Go control command runs on the same Ubuntu 24.04 host with the same SDK-created AVD profile and system image.
 It starts and observes the Emulator through the official CLI and uses its own ADB polling loop.
+The workflow builds the control separately and allows 17 minutes for execution. This leaves two minutes beyond the 15-minute trial deadline for final diagnostics and cleanup.
 The control reports `completed` only after the full window. A shorter window reports `incomplete`, cancellation reports `interrupted`, and transport loss reports `transport_lost`.
 Each unfinished observation returns a nonzero status. A completed observation can still record PID changes and Package Manager failures.
 The control requires a verified match between the guest page size and the requested size. A missing or mismatched value changes a successful status to 2 and preserves any earlier failure.

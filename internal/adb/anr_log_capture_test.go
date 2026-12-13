@@ -1158,3 +1158,9 @@ esac
 		t.Fatalf("stop after context cancellation: %v", err)
 	}
 }
+
+func (w *splitEvidenceWriter) wasTruncated() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.truncated
+}

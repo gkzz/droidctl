@@ -294,8 +294,10 @@ func (l *anrTrialLogs) finish() []string {
 	var summaries []string
 	for _, capture := range l.captures {
 		var files []string
+		partial := false
 		if capture.anrLogCapture != nil {
-			_ = capture.stop()
+			stopErr := capture.stop()
+			partial = stopErr != nil || capture.writer.wasTruncated() || capture.events == nil || capture.events.writer.destination.wasTruncated()
 			status := capture.statusLine()
 			l.t.Log(status)
 			summaries = append(summaries, "`"+status+"`")
@@ -305,7 +307,7 @@ func (l *anrTrialLogs) finish() []string {
 				}
 			}
 		}
-		line := classifyANRWatchdog(context.WithoutCancel(l.ctx), capture.phase, files...)
+		line := researchanr.ClassifyWatchdogCapture(capture.phase, partial, files...)
 		l.t.Log(line)
 		summaries = append(summaries, "`"+line+"`")
 	}

@@ -334,11 +334,15 @@ jobs:
             fi
           fi
           exit "$status"
-      - name: Run the independent Emulator and ADB observation
+      - name: Build the independent ADB control
         if: ${{ inputs.research_backend == 'adb-cli' }}
-        timeout-minutes: 14
         run: |
           mise exec -- go build -o "$RUNNER_TEMP/anr-framework-control" ./cmd/anr-framework-control
+      - name: Run the independent Emulator and ADB observation
+        if: ${{ inputs.research_backend == 'adb-cli' }}
+        # Reserve two minutes beyond the 15-minute trial for final probes and cleanup.
+        timeout-minutes: 17
+        run: |
           "$RUNNER_TEMP/anr-framework-control"
       - name: Publish privacy-safe trial summary
         if: always()

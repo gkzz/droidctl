@@ -156,6 +156,7 @@ func sampleFramework(ctx context.Context, id uint64, attempt int, evidence *json
 }
 
 type frameworkObservationCounts struct {
+	coverage                                                      researchanr.ObservationCoverage
 	samples, pidChanges, pidUnavailable, pmFailures, pmUnobserved int
 	lastPID                                                       string
 }
@@ -184,7 +185,7 @@ func (c *frameworkObservationCounts) record(sample frameworkSample) bool {
 
 func (c frameworkObservationCounts) logLine() string {
 	return fmt.Sprintf("framework_samples=%d system_server_pid_changes=%d system_server_pid_unavailable=%d pm_probe_failures=%d pm_probe_unobserved=%d",
-		c.samples, c.pidChanges, c.pidUnavailable, c.pmFailures, c.pmUnobserved)
+		c.samples, c.pidChanges, c.pidUnavailable, c.pmFailures, c.pmUnobserved) + " " + c.coverage.String()
 }
 
 type anrFrameworkMonitor struct {
@@ -286,6 +287,9 @@ func (m *anrFrameworkMonitor) sample(ctx context.Context, kind string, attempt i
 		pidObservedAt = sample.pidObservedAt.Format(time.RFC3339Nano)
 	}
 	previousPID := m.counts.lastPID
+	if m.observing {
+		m.counts.coverage.Record(m.bootReady, m.counts.samples, started, err != nil)
+	}
 	changed := m.counts.record(sample)
 	if err == nil && (sample.healthy || changed) {
 		err = verifyFrameworkTransport(ctx, m.transport)

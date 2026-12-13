@@ -266,3 +266,43 @@ func TestCancellationInterruptsRetryDelay(t *testing.T) {
 		}
 	})
 }
+
+func TestWatchdogEvidenceFromCappedWriter(t *testing.T) {
+	for _, truncated := range []bool{false, true} {
+		dir := t.TempDir()
+		flag := &atomic.Bool{}
+		run := trial{cfg: config{evidence: dir}, logcat: &ownedProcess{truncated: flag}}
+		name := "framework-control-logcat.log"
+		file, err := run.createEvidence(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := "I watchdog: routine check\n"
+		data := line
+		want := "source=observed"
+		if truncated {
+			data += "WATCHDOG KILLING SYSTEM PROCESS\n"
+			want = "source=partial"
+		}
+		if _, err := io.WriteString(newCappedWriter(file, int64(len(line)), flag), data); err != nil {
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		run.classify("final", false, name)
+		if got := run.classifications[0]; !strings.Contains(got, want) || !strings.Contains(got, "full_timeout=unobserved") {
+			t.Fatalf("want %s, got %s", want, got)
+		}
+	}
+}
+
+func TestInterruptedPMProbeIsUnobserved(t *testing.T) {
+	var run trial
+	run.recordPM("", context.DeadlineExceeded, true)
+	run.recordPM("", context.DeadlineExceeded, false)
+	run.recordPM("package:/system/framework/framework-res.apk", nil, false)
+	if run.pmUnobserved != 1 || run.pmFailures != 1 {
+		t.Fatalf("unobserved=%d failures=%d", run.pmUnobserved, run.pmFailures)
+	}
+}

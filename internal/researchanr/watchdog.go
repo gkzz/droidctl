@@ -51,12 +51,16 @@ type watchdogEvidence struct {
 // ClassifyWatchdog returns a privacy-safe summary of Watchdog and system_server
 // evidence. It reads no more than 16 files and 8 MiB from each readable file.
 func ClassifyWatchdog(phase string, paths ...string) string {
+	return ClassifyWatchdogCapture(phase, false, paths...)
+}
+
+// ClassifyWatchdogCapture also accounts for data lost before reading the files.
+func ClassifyWatchdogCapture(phase string, partial bool, paths ...string) string {
 	if !watchdogPhasePattern.MatchString(phase) {
 		return ""
 	}
 	var evidence watchdogEvidence
 	files := 0
-	partial := false
 	for _, path := range paths {
 		if files >= maxWatchdogFiles {
 			partial = true
