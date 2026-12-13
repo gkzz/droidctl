@@ -277,6 +277,9 @@ exit 42`,
 			}
 			status := trial.run(ctx)
 			out := captured.Bytes()
+			if trial.firstAttemptTiming != "" || strings.Contains(string(out), "maestro_first_attempt_ms=") {
+				t.Fatal("reported a flow duration before starting Maestro")
+			}
 			if status != tc.status {
 				t.Fatalf("want exit code %d, got %d, output %q", tc.status, status, out)
 			}
@@ -539,6 +542,17 @@ func metadataProbeNames(testCase string) []string {
 	}
 }
 
+func TestANRTrialSummaryZeroDuration(t *testing.T) {
+	trial := anrUnicodeTrial{evidence: t.TempDir(), firstAttemptTiming: "maestro_first_attempt_ms=0"}
+	if err := trial.writeSummary("completed", ""); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(trial.evidence, "trial-summary.md"))
+	if err != nil || !strings.Contains(string(data), "`maestro_first_attempt_ms=0`") {
+		t.Fatalf("expected measured zero in summary: %q, %v", data, err)
+	}
+}
+
 func TestANRTrialSummary(t *testing.T) {
 	dir := t.TempDir()
 	files := map[string]string{
@@ -650,6 +664,28 @@ func TestANRProcessCleansUpDescendants(t *testing.T) {
 }
 
 func TestANRUnicodeFlowRetainsOriginalExitAndEvidence(t *testing.T) {
+	const online = "emulator-5554 device transport_id:1"
+	for _, status := range []int{0, 37} {
+		t.Run("exit-"+strconv.Itoa(status), func(t *testing.T) {
+			testANRUnicodeAttempt(t, status, online, false)
+		})
+	}
+	t.Run("start-failure", func(t *testing.T) {
+		testANRUnicodeAttempt(t, 1, online, true)
+	})
+	for _, tc := range []struct{ name, rows string }{
+		{"ambiguous", "emulator-5554 device transport_id:1\nemulator-5556 device transport_id:2"},
+		{"replaced", "emulator-5554 device transport_id:2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testANRUnicodeAttempt(t, 0, tc.rows, false) })
+	}
+}
+
+func testANRUnicodeAttempt(t *testing.T, status int, rows string, failStart bool) {
+	t.Helper()
+	t.Setenv("ANR_TEST_FLOW_STATUS", strconv.Itoa(status))
+	t.Setenv("ANR_TEST_DEVICES", rows)
+	t.Setenv("ANR_TEST_FAIL_START", strconv.FormatBool(failStart))
 	bin, checkout, evidence := t.TempDir(), t.TempDir(), t.TempDir()
 	for _, name := range []string{".maestro/unicode/android.yml", "e2e/baselines/android-17-unicode-field-en.png"} {
 		path := filepath.Join(checkout, name)
@@ -663,11 +699,15 @@ func TestANRUnicodeFlowRetainsOriginalExitAndEvidence(t *testing.T) {
 	for tool, script := range map[string]string{
 		"mise": `set -eu
 if [ "$1" = exec ]; then
+  if [ "$ANR_TEST_FAIL_START" = true ]; then
+    printf '#!%s/missing-interpreter\n' "$PWD" > "$0"
+  fi
   printf '2.12.1\n'
   exit 0
 fi
 [ "$1" = run ] && [ "$2" = maestro:test-android ]
-[ "$ANDROID_VERSION" = 17 ] && [ "$E2E_FLOW" = unicode ]
+[ "$ANDROID_VERSION" = 17 ] && [ "$E2E_FLOW" = unicode ] || exit 99
+[ "$E2E_LOCALE" = en ] && [ "$E2E_REQUIRE_SCREENSHOT_BASELINE" = true ] || exit 99
 if [ -n "${E2E_SCREENSHOT_BASELINE:-}" ]; then exit 99; fi
 test -f "$GITHUB_WORKSPACE/.maestro/unicode/android.yml"
 test -f "$GITHUB_WORKSPACE/e2e/baselines/android-17-unicode-field-en.png"
@@ -675,11 +715,11 @@ dir="$GITHUB_WORKSPACE/artifacts/maestro/android/unicode"
 mkdir -p "$dir"
 printf 'fixture debug output\n' > "$dir/maestro.log"
 printf 'first run\n' >> "$ANR_TEST_FLOW_CALLS"
-printf 'Element not found: Text matching regex: Input/Keyboard\n'
-exit 37`,
+if [ "$ANR_TEST_FLOW_STATUS" != 0 ]; then printf 'Element not found: Text matching regex: Input/Keyboard\n'; fi
+exit "$ANR_TEST_FLOW_STATUS"`,
 		"adb": `set -eu
 if [ "$1" = devices ]; then
-  printf 'List of devices attached\nemulator-5554 device transport_id:1\n'
+  printf 'List of devices attached\n%s\n' "$ANR_TEST_DEVICES"
   exit 0
 fi
 [ "$1" = -t ] && [ "$2" = 1 ] || exit 99
@@ -687,7 +727,8 @@ case "$3:$4" in
   exec-out:screencap) printf 'screenshot fixture' ;;
   shell:uiautomator)
     printf '%s\n' "$6" > "$ANR_TEST_REMOTE_PATH" ;;
-  exec-out:cat) printf '<hierarchy><node' ;;
+  exec-out:cat)
+    if [ "$ANR_TEST_FLOW_STATUS" = 0 ]; then printf '<hierarchy/>'; else printf '<hierarchy><node'; fi ;;
   shell:rm)
     read -r remote < "$ANR_TEST_REMOTE_PATH"
     [ "$remote" = "$6" ] && printf 'removed\n' >> "$ANR_TEST_REMOTE_PATH" ;;
@@ -705,24 +746,82 @@ esac`,
 	t.Setenv("ANR_TEST_REMOTE_PATH", filepath.Join(evidence, "remote-path"))
 	var output bytes.Buffer
 	trial := anrUnicodeTrial{checkout: checkout, evidence: evidence, transport: 1, output: &output}
-	if code := trial.runFlow(t.Context(), "17"); code != 37 {
-		t.Fatalf("original Maestro exit = %d, want 37. Output: %s", code, &output)
+	// Advance the clock only when the corresponding phase has run.
+	now := func() time.Time {
+		var elapsed time.Duration
+		for name, delta := range map[string]time.Duration{
+			"maestro-version.log": time.Second,
+			"flow-calls":          1234 * time.Millisecond,
+			"remote-path":         2 * time.Second,
+		} {
+			if _, err := os.Stat(filepath.Join(evidence, name)); err == nil {
+				elapsed += delta
+			}
+		}
+		return time.Time{}.Add(elapsed)
+	}
+	code := trial.runFlow(t.Context(), "17", now)
+	result := "failed"
+	if code == 0 {
+		result = "completed"
+	}
+	if err := trial.writeSummary(result, ""); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := os.ReadFile(filepath.Join(evidence, "trial-summary.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failStart || rows != "emulator-5554 device transport_id:1" {
+		if strings.Contains(output.String()+string(summary), "maestro_first_attempt_ms=") || trial.firstAttemptTiming != "" {
+			t.Fatal("reported duration for a task that never started")
+		}
+		if failStart {
+			exit, err := os.ReadFile(filepath.Join(evidence, "maestro-exit-code"))
+			if code != 1 || err != nil || string(exit) != "1\n" || !strings.Contains(output.String(), "Maestro 2.12.1") {
+				t.Fatalf("start failure: code %d, exit file %q (%v), output %s", code, exit, err, &output)
+			}
+		} else if code != 1 || !strings.Contains(output.String(), "transport verification failed before the flow") {
+			t.Fatalf("unverified target: exit %d, output %q", code, output.String())
+		}
+		if _, err := os.Stat(filepath.Join(evidence, "flow-calls")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unexpected flow call: %v", err)
+		}
+		return
+	}
+	if code != status {
+		t.Fatalf("original Maestro exit = %d, want %d. Output: %s", code, status, &output)
+	}
+	const want = "maestro_first_attempt_ms=1234"
+	if strings.Count(output.String(), "maestro_first_attempt_ms=") != 1 || !strings.Contains(output.String(), want+"\n") {
+		t.Errorf("expected one %s in log: %q", want, output.String())
+	}
+	if strings.Count(string(summary), "maestro_first_attempt_ms=") != 1 || !strings.Contains(string(summary), "`"+want+"`") {
+		t.Errorf("expected one %s in summary: %q", want, summary)
+	}
+	hierarchy, content := "hierarchy.xml.partial", "<hierarchy><node"
+	if status == 0 {
+		hierarchy, content = "hierarchy.xml", "<hierarchy/>"
 	}
 	for name, want := range map[string]string{
-		"flow-calls": "first run\n", "maestro-exit-code": "37\n",
+		"flow-calls":                    "first run\n",
+		"maestro-exit-code":             strconv.Itoa(status) + "\n",
 		"maestro-artifacts/maestro.log": "fixture debug output\n",
-		"hierarchy.xml.partial":         "<hierarchy><node", "logcat.txt": "logcat fixture",
+		hierarchy:                       content,
+		"logcat.txt":                    "logcat fixture",
 	} {
 		got, err := os.ReadFile(filepath.Join(evidence, name))
 		if err != nil || string(got) != want {
 			t.Errorf("%s = %q, %v, want %q", name, got, err, want)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(evidence, "hierarchy.xml")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("incomplete hierarchy was published: %v", err)
-	}
-	if marker := launcherANRMarker(evidence); marker != "unknown" {
-		t.Errorf("unavailable hierarchy classified as %q", marker)
+	if status != 0 {
+		if _, err := os.Stat(filepath.Join(evidence, "hierarchy.xml")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("incomplete hierarchy was published: %v", err)
+		}
+		if marker := launcherANRMarker(evidence); marker != "unknown" {
+			t.Errorf("unavailable hierarchy classified as %q", marker)
+		}
 	}
 	remote, err := os.ReadFile(filepath.Join(evidence, "remote-path"))
 	if err != nil || !strings.HasSuffix(string(remote), "\nremoved\n") {

@@ -75,7 +75,7 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	t.Cleanup(cancel)
 	var monitor anrFrameworkMonitor
-	var trial anrUnicodeTrial
+	trial := anrUnicodeTrial{evidence: evidence}
 	observationStatus := "not_reached"
 	rebootStatus := "disabled"
 	if rebootAfterBoot {
@@ -103,7 +103,7 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 				observationStatus, observedFor.Milliseconds(), monitor.counts.logLine()))
 		}
 		details = append(details, watchdogSummaries...)
-		if err := writeANRTrialSummary(evidence, result, trial.metadataResult, frameworkStats.logLine(frameworkStatus, frameworkWait), details...); err != nil {
+		if err := trial.writeSummary(result, frameworkStats.logLine(frameworkStatus, frameworkWait), details...); err != nil {
 			t.Error("write trial summary:", err)
 		}
 	})
@@ -404,6 +404,13 @@ func killANRProcessGroup(group int) error {
 		return nil
 	}
 	return err
+}
+
+func (trial *anrUnicodeTrial) writeSummary(result, framework string, details ...string) error {
+	if trial.firstAttemptTiming != "" {
+		details = append(details, "Unicode first attempt: `"+trial.firstAttemptTiming+"`")
+	}
+	return writeANRTrialSummary(trial.evidence, result, trial.metadataResult, framework, details...)
 }
 
 func writeANRTrialSummary(evidence, result string, metadata anrMetadataResult, framework string, details ...string) error {
