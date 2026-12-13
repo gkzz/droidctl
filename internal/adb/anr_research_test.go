@@ -75,6 +75,7 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	t.Cleanup(cancel)
 	var monitor anrFrameworkMonitor
+	var trial anrUnicodeTrial
 	observationStatus := "not_reached"
 	rebootStatus := "disabled"
 	if rebootAfterBoot {
@@ -102,7 +103,7 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 				observationStatus, observedFor.Milliseconds(), monitor.counts.logLine()))
 		}
 		details = append(details, watchdogSummaries...)
-		if err := writeANRTrialSummary(evidence, result, frameworkStats.logLine(frameworkStatus, frameworkWait), details...); err != nil {
+		if err := writeANRTrialSummary(evidence, result, trial.metadataResult, frameworkStats.logLine(frameworkStatus, frameworkWait), details...); err != nil {
 			t.Error("write trial summary:", err)
 		}
 	})
@@ -214,7 +215,7 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 		return
 	}
 
-	trial := anrUnicodeTrial{
+	trial = anrUnicodeTrial{
 		endpoint: endpoint, checkout: os.Getenv("DROIDCTL_MAESTRO_CHECKOUT"), evidence: evidence,
 		transport: id, bootReady: bootReady, lastPID: monitor.counts.lastPID, output: os.Stdout,
 	}
@@ -405,7 +406,7 @@ func killANRProcessGroup(group int) error {
 	return err
 }
 
-func writeANRTrialSummary(evidence, result, framework string, details ...string) error {
+func writeANRTrialSummary(evidence, result string, metadata anrMetadataResult, framework string, details ...string) error {
 	exitStatus := "unavailable"
 	if raw, err := os.ReadFile(filepath.Join(evidence, "maestro-exit-code")); err == nil {
 		if code, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 8); err == nil {
@@ -413,11 +414,9 @@ func writeANRTrialSummary(evidence, result, framework string, details ...string)
 		}
 	}
 	metadataStatus := "not reached"
-	if raw, err := os.ReadFile(filepath.Join(evidence, "metadata-status")); err == nil {
-		switch strings.TrimSpace(string(raw)) {
-		case "complete", "partial", "unavailable":
-			metadataStatus = strings.TrimSpace(string(raw))
-		}
+	switch metadata.status {
+	case "complete", "partial", "unavailable":
+		metadataStatus = metadata.status
 	}
 	installStatus := "not reached"
 	if raw, err := os.ReadFile(filepath.Join(evidence, "apk-install-status")); err == nil {
@@ -427,6 +426,9 @@ func writeANRTrialSummary(evidence, result, framework string, details ...string)
 		}
 	}
 	summary := fmt.Sprintf("### Pixel Launcher ANR trial\n\n- Trial: %s\n- Metadata completeness: %s\n- APK install: %s\n- Maestro flow exit code: %s\n", result, metadataStatus, installStatus, exitStatus)
+	if metadata.saveFailed {
+		summary += "- Metadata evidence save: failed\n"
+	}
 	if exitStatus != "unavailable" && exitStatus != "0" {
 		markers := fmt.Sprintf("maestro_failure=%s pixel_launcher_anr=%s", maestroFailure(evidence), launcherANRMarker(evidence))
 		fmt.Println(markers)

@@ -22,25 +22,54 @@ var anrBinderMarkers = []struct {
 	{"binder_dead_object_reported", regexp.MustCompile(`(?i)DEAD_OBJECT|DeadObjectException`)},
 }
 
-var anrMetadataProperty = regexp.MustCompile(`^[a-zA-Z0-9_./:+-]{0,200}$`)
-var anrTrialDisplaySize = regexp.MustCompile(`^(Physical|Override) size: [0-9]+x[0-9]+$`)
-var anrDisplayDensity = regexp.MustCompile(`^(Physical|Override) density: [0-9]+$`)
+var anrMetadataProperty = regexp.MustCompile(`^[a-zA-Z0-9_./:+-]{1,200}$`)
+var anrTrialDisplaySize = regexp.MustCompile(`^(Physical|Override) size: [1-9][0-9]*x[1-9][0-9]*$`)
+var anrDisplayDensity = regexp.MustCompile(`^(Physical|Override) density: [1-9][0-9]*$`)
 var anrResourceConfig = regexp.MustCompile(`^config: [a-zA-Z0-9_+.-]{1,400}$`)
 var anrPMPath = regexp.MustCompile(`(?m)^package:/[^[:space:]]+`)
 var anrServerCrash = regexp.MustCompile(`FATAL EXCEPTION IN SYSTEM PROCESS|Process: system_server([,[:space:]]|$)`)
+
+type anrMetadataResult struct {
+	status     string
+	saveFailed bool
+}
 
 func (trial *anrUnicodeTrial) metadata(ctx context.Context) {
 	deadline := time.Now().Add(20 * time.Second)
 	successes, failures := 0, 0
 	first, binder := "none", "none"
-	collect := func(name string, args ...string) string {
+	save := func(name, data string) {
+		if trial.write(name, data) != nil {
+			trial.metadataResult.saveFailed = true
+			trial.report("metadata_evidence_save=failed file=%s\n", name)
+		}
+	}
+	collect := func(name string, pattern *regexp.Regexp, fallback string, args ...string) string {
 		probeCtx, cancel := context.WithDeadline(ctx, deadline)
-		out, stderr, status := trial.captureProbe(probeCtx, "metadata-"+name+".stdout.log", "metadata-"+name+".stderr.log", append([]string{"shell"}, args...)...)
+		out, stderr, status := trial.device(probeCtx, 3*time.Second, 1024*1024, append([]string{"shell"}, args...)...)
 		cancel()
+		save("metadata-"+name+".stdout.log", out)
+		save("metadata-"+name+".stderr.log", stderr)
+		state := "unavailable"
 		if status == 0 {
-			successes++
-			trial.report("metadata_probe=%s state=ok exit=0 binder_error=none\n", name)
-			return strings.TrimSpace(out)
+			value := strings.TrimSpace(out)
+			if name == "getprop_persist.sys.locale" && value == "" {
+				trial.report("metadata_probe=%s state=unset exit=0 binder_error=none\n", name)
+				return "unset"
+			}
+			if strings.HasPrefix(name, "getprop_") {
+				if !pattern.MatchString(value) {
+					value = ""
+				}
+			} else {
+				value = anrMetadataLines(value, pattern, "")
+			}
+			if value != "" && value != "unavailable" {
+				successes++
+				trial.report("metadata_probe=%s state=ok exit=0 binder_error=none\n", name)
+				return value
+			}
+			state = "invalid_output"
 		}
 		failures++
 		label := "unclassified"
@@ -54,32 +83,26 @@ func (trial *anrUnicodeTrial) metadata(ctx context.Context) {
 			binder = label
 		}
 		trial.report("Android metadata probe failed (probe=%s, exit=%d).\n", name, status)
-		trial.report("metadata_probe=%s state=unavailable exit=%d binder_error=%s\n", name, status, label)
+		trial.report("metadata_probe=%s state=%s exit=%d binder_error=%s\n", name, state, status, label)
 		if failures == 1 {
 			first = name
 			start := time.Now()
 			trial.frameworkState(ctx, "metadata_failure")
 			deadline = deadline.Add(time.Since(start))
 		}
-		return "unavailable"
+		return fallback
 	}
-	configuration := collect("am_get_config", "am", "get-config")
-	if configuration != "unavailable" {
-		configuration = anrMetadataLines(configuration, anrResourceConfig, "unknown")
-	}
+	configuration := collect("am_get_config", anrResourceConfig, "unavailable", "am", "get-config")
 	var environment strings.Builder
 	_, _ = fmt.Fprintln(&environment, time.Now().UTC().Format(time.RFC3339))
 	for _, property := range []string{"ro.build.fingerprint", "ro.build.id", "ro.product.locale", "persist.sys.locale"} {
-		value := collect("getprop_"+property, "getprop", property)
-		if !anrMetadataProperty.MatchString(value) {
-			value = "unavailable"
-		}
+		value := collect("getprop_"+property, anrMetadataProperty, "unavailable", "getprop", property)
 		_, _ = fmt.Fprintf(&environment, "%s=%s\n", property, value)
 	}
 	_, _ = fmt.Fprintf(&environment, "Effective Android resource configuration: %s\n", configuration)
-	_, _ = fmt.Fprintln(&environment, anrMetadataLines(collect("wm_size", "wm", "size"), anrTrialDisplaySize, "Display size: unavailable"))
-	_, _ = fmt.Fprintln(&environment, anrMetadataLines(collect("wm_density", "wm", "density"), anrDisplayDensity, "Display density: unavailable"))
-	_ = trial.write("environment.txt", environment.String())
+	_, _ = fmt.Fprintln(&environment, collect("wm_size", anrTrialDisplaySize, "Display size: unavailable", "wm", "size"))
+	_, _ = fmt.Fprintln(&environment, collect("wm_density", anrDisplayDensity, "Display density: unavailable", "wm", "density"))
+	save("environment.txt", environment.String())
 	trial.report("%s", environment.String())
 	status := "complete"
 	if successes == 0 {
@@ -87,7 +110,8 @@ func (trial *anrUnicodeTrial) metadata(ctx context.Context) {
 	} else if failures != 0 {
 		status = "partial"
 	}
-	_ = trial.write("metadata-status", status+"\n")
+	trial.metadataResult.status = status
+	save("metadata-status", status+"\n")
 	trial.report("metadata_status=%s metadata_failure_count=%d metadata_first_failure=%s metadata_binder_error=%s\n", status, failures, first, binder)
 }
 

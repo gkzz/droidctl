@@ -26,6 +26,7 @@ type anrUnicodeTrial struct {
 	transport                    uint64
 	bootReady                    time.Time
 	initialPID, lastPID          string
+	metadataResult               anrMetadataResult
 	output                       io.Writer
 }
 

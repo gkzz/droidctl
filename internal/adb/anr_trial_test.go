@@ -134,8 +134,12 @@ elif [ "${3:-}" = shell ]; then
           ;;
       esac
       ;;
+    am) printf 'config: en-rUS-v37\n' ;;
     getprop)
       case "$5" in
+        ro.build.id) echo BUILD ;;
+        ro.build.fingerprint) echo synthetic/product/device:17/build/1:user/test-keys ;;
+        ro.product.locale) echo en-US ;;
         sys.boot_completed) printf '1\n' ;;
         init.svc.zygote|init.svc.servicemanager) printf 'running\n' ;;
       esac
@@ -558,7 +562,7 @@ func TestANRTrialSummary(t *testing.T) {
 		}
 	}
 	framework := frameworkReadiness{attempts: 2, failures: 1, pidChanged: true}.logLine("false", 2*time.Second)
-	if err := writeANRTrialSummary(dir, "failed", framework); err != nil {
+	if err := writeANRTrialSummary(dir, "failed", anrMetadataResult{}, framework); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "trial-summary.md"))
@@ -584,7 +588,7 @@ func TestANRTrialSummary(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(artifacts, "maestro.log"), []byte("private debug output"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeANRTrialSummary(dir, "failed", framework); err != nil {
+	if err := writeANRTrialSummary(dir, "failed", anrMetadataResult{}, framework); err != nil {
 		t.Fatal(err)
 	}
 	data, err = os.ReadFile(filepath.Join(dir, "trial-summary.md"))
@@ -723,5 +727,74 @@ esac`,
 	remote, err := os.ReadFile(filepath.Join(evidence, "remote-path"))
 	if err != nil || !strings.HasSuffix(string(remote), "\nremoved\n") {
 		t.Errorf("temporary hierarchy path was not cleaned up: %q, %v", remote, err)
+	}
+}
+
+func TestMetadataValidatesValuesAndReportsStorageFailures(t *testing.T) {
+	const script = `#!/bin/sh
+if [ "$BUILD_VALUE" = all-empty ]; then exit 0; fi
+case "$4:$5" in
+  am:get-config) printf 'config: en-rUS-v37\nabi: ignored\n' ;;
+  getprop:ro.build.id) printf '%s\n' "$BUILD_VALUE" ;;
+  getprop:ro.build.fingerprint) echo synthetic/product/device:17/build/1:user/test-keys ;;
+  getprop:ro.product.locale) echo en-US ;;
+  getprop:persist.sys.locale) echo ;;
+  wm:size) printf '%s\n' "$SIZE_VALUE" ;;
+  wm:density) echo 'Physical density: 420' ;;
+esac
+`
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "adb"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	for _, tc := range []struct{ name, build, size, blocked, want string }{
+		{"no usable values", "all-empty", "", "", "metadata_status=unavailable metadata_failure_count=6"},
+		{"unset override", "BUILD", "Physical size: 1080x2424", "", "metadata_status=complete metadata_failure_count=0"},
+		{"empty required", "", "Physical size: 1080x2424", "", "metadata_status=partial metadata_failure_count=1 metadata_first_failure=getprop_ro.build.id"},
+		{"invalid values", "private value", "private size", "", "metadata_status=partial metadata_failure_count=2 metadata_first_failure=getprop_ro.build.id"},
+		{"status write", "BUILD", "Physical size: 1080x2424", "metadata-status", "metadata_status=complete metadata_failure_count=0"},
+		{"probe write", "BUILD", "Physical size: 1080x2424", "metadata-wm_size.stdout.log", "metadata_status=complete metadata_failure_count=0"},
+		{"environment write", "BUILD", "Physical size: 1080x2424", "environment.txt", "metadata_status=complete metadata_failure_count=0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BUILD_VALUE", tc.build)
+			t.Setenv("SIZE_VALUE", tc.size)
+			dir := t.TempDir()
+			if tc.blocked != "" {
+				if err := os.Mkdir(filepath.Join(dir, tc.blocked), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out bytes.Buffer
+			trial := anrUnicodeTrial{transport: 1, evidence: dir, output: &out}
+			trial.metadata(t.Context())
+			got := out.String()
+			for _, want := range []string{tc.want, "metadata_probe=getprop_persist.sys.locale state=unset exit=0"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("missing %q", want)
+				}
+			}
+			if strings.Contains(got, "private") || strings.Contains(got, dir) {
+				t.Error("private data in metadata")
+			}
+			if strings.Contains(got, "metadata_evidence_save=failed") != (tc.blocked != "") {
+				t.Error("incorrect save status")
+			}
+			if tc.blocked == "metadata-status" {
+				if err := writeANRTrialSummary(dir, "failed", trial.metadataResult, ""); err != nil {
+					t.Fatal(err)
+				}
+				summary, err := os.ReadFile(filepath.Join(dir, "trial-summary.md"))
+				if err != nil || !strings.Contains(string(summary), "Metadata completeness: complete") || !strings.Contains(string(summary), "Metadata evidence save: failed") {
+					t.Errorf("missing metadata outcome after a status write failure: %s, %v", summary, err)
+				}
+			}
+			if tc.blocked == "metadata-wm_size.stdout.log" {
+				if _, err := os.Stat(filepath.Join(dir, "metadata-wm_size.stderr.log")); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
 	}
 }

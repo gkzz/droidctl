@@ -71,6 +71,9 @@ Before launching the emulator, the job checks the built APK for 16 KB ZIP and x8
 The alignment results are diagnostic and the job continues to the install attempt.
 The job log retains the Android build fingerprint and ID, locale properties, display size and density, and effective resource configuration from `am get-config`.
 Metadata probes record a command's exit status and mark a failed value as `unavailable`. The trial continues collecting the other values.
+A zero exit code with missing or invalid output counts as a failed probe (`invalid_output`). An empty `persist.sys.locale` means the locale override is unset and does not count as a failure.
+The trial reports `complete` when all required values are valid and no probe failed, `partial` when some values are usable, and `unavailable` when none are usable.
+The job summary uses the in-memory result. A failed evidence write adds a separate warning and preserves the probe exit code and trial outcome.
 Each probe stores stdout and stderr separately in private evidence. The job logs fixed labels for recognized ActivityManager and WindowManager Binder errors.
 The trial records metadata completeness, the failure count, and the first failed probe separately from the install and Maestro outcomes.
 The first metadata failure and an install failure each trigger a diagnostic snapshot on the original transport.
@@ -414,7 +417,15 @@ Both used the Pixel 9 profile, Android 17 Google APIs x86-64 with 16 KB pages, T
 Both skipped the readiness gate and guest reboot. Each recorded 24 samples, zero PID changes, zero missing PIDs, and zero Package Manager failures.
 The control confirmed 16384-byte pages and a 120-second observation. The reviewed log excerpts did not establish the guest build and locale.
 These runs predate the interval coverage metrics and capture truncation changes. They cannot establish identical sampling density.
-A separate [Trial E run](https://github.com/gkzz/droidctl/actions/runs/49053254125) requested one guest reboot and default RAM.
+A separate [Trial E run](https://github.com/gkzz/droidctl/actions/runs/49053254125) passed with one guest reboot and default RAM. It reported build `CE2A.260420.051.A3`, product locale `en-US`, and 16384-byte pages.
+
+### Observation coverage on `a4eba21`
+
+The [Go runner](https://github.com/gkzz/droidctl/actions/runs/49054526326) and [ADB CLI control](https://github.com/gkzz/droidctl/actions/runs/49054528751) passed with the same Trial B inputs and verified 16384-byte pages.
+Both covered all 24 intervals with zero PID changes, missing PIDs, failed Package Manager probes, or interrupted Package Manager probes.
+The longest start delay was 3 ms for Go and 103 ms for the control.
+Go reported build `CE2A.260420.051.A3`, product locale `en-US`, and a 1080 × 2424 display at 420 dpi. The reviewed control log did not establish its guest build or locale.
+The control classified its final Watchdog evidence as `source=partial`. It found no full timeout marker in the available data. These runs predate the metadata validation changes.
 
 ### Independent command-line reproduction
 

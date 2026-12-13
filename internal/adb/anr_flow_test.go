@@ -27,7 +27,7 @@ func TestANRFlowEvidence(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := writeANRTrialSummary(dir, "failed", ""); err != nil {
+			if err := writeANRTrialSummary(dir, "failed", anrMetadataResult{}, ""); err != nil {
 				t.Fatal(err)
 			}
 			data, err := os.ReadFile(filepath.Join(dir, "trial-summary.md"))
