@@ -17,13 +17,55 @@ Neither that tree nor the [PR #75 merge](https://github.com/gkzz/maestro-playgro
 
 ### Comparison settings
 
-Select the Go backend, `android-17-16k`, boot trial E, default RAM, and 8192 MB of userdata.
-Enable framework readiness. Leave boot-only mode, framework observation, delayed ADB, boot animation and guest reboot disabled.
-Record any changes to these settings. Keep reboot trials separate.
+The workflow defaults to trial B and 4096 MB of RAM.
+For the baseline, select trial E and set `memory_mb=default` to omit the emulator's `-memory` argument.
+[Trial E](../../internal/adb/anr_research_test.go) wipes the disposable virtual device on startup.
 
-- Record the droidctl run SHA, image package and revision, Emulator and Platform-Tools versions, APK digest, and Pixel 9 AVD settings from the run metadata and logs.
-- Check the guest build, page size, effective locale, display size and density. Record missing values as unknown. The flow requests English and checks Maestro 2.12.1.
-- Save the initial exit code, `maestro_first_attempt_ms`, and artifact availability from the job summary. Keep raw evidence private.
+From the droidctl repository root, use an authenticated GitHub CLI with permission to run Actions.
+This command starts one trial on the current `main` revision.
+[GitHub CLI v2.87.0](https://github.com/cli/cli/releases/tag/v2.87.0) and later [print the run URL when available](https://cli.github.com/manual/gh_workflow_run).
+
+```sh
+gh workflow run pixel-launcher-anr.yml --ref main \
+  -f system_image=android-17-16k -f research_backend=go \
+  -f boot_trial=E -f memory_mb=default -f data_partition_mb=8192 \
+  -f framework_readiness=true -f boot_only=false -f delay_adb=false \
+  -f boot_animation=false -f reboot_after_boot=false -f observe_framework=false
+```
+
+If the CLI prints no URL, check recent runs before starting another trial.
+Match the dispatch time and commit to identify the run.
+
+```sh
+gh run list --workflow pixel-launcher-anr.yml --branch main \
+  --event workflow_dispatch --json createdAt,headSha,url,attempt
+```
+
+### Record a trial
+
+Record the run URL, attempt number and resolved droidctl commit.
+Reruns share a run ID, so use the attempt number to distinguish their results.
+Keep reboot trials separate and note any changes to the inputs.
+
+| Source | Values to record |
+| --- | --- |
+| Setup logs | Image package and revision, Emulator and Platform-Tools versions, Pixel 9 profile, userdata size and APK SHA-256 |
+| Host capacity before boot | Runner image name and version, available host memory in KiB |
+| Guest configuration | Build ID, page size in bytes, display size, density, product locale and persistent locale |
+| Job summary | Trial status, metadata completeness, APK install status, framework readiness, Maestro exit code and `maestro_first_attempt_ms` |
+| Evidence availability | Screenshot, UI hierarchy, logcat and Maestro-generated artifacts |
+
+Record effective guest RAM separately. Use `unknown` if no guest measurement is available.
+Neither `memory_mb=default` nor available host memory establishes how much RAM the guest received.
+
+The flow requests English and checks Maestro 2.12.1.
+Record the effective locale as unknown if only the product default and requested language are available.
+Check that the guest reports `page_size=16384` and `page_size_check=matches` before grouping a run with other 16 KB trials.
+
+Keep the Maestro exit code separate from the job result.
+For example, a successful flow can still produce a failed job if post-flow capture fails.
+On failure, record the failed-step and post-flow markers separately. A later hierarchy cannot establish what appeared at the failed step.
+Keep raw evidence private.
 
 The [Go runner](../../internal/adb/anr_unicode_trial_test.go) times one invocation of `mise run maestro:test-android` through process cleanup.
 This includes the [task's own version check](https://github.com/gkzz/maestro-playground/blob/2798268c9468b14be320d7a1126c7cee7eaf3bc3/.config/mise/config.toml).
