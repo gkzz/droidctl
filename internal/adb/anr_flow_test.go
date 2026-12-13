@@ -2,7 +2,9 @@ package adb
 
 import (
 	"bufio"
+	"encoding/json"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -88,7 +90,7 @@ func launcherANRMarker(dir string) string {
 	}
 	defer func() { _ = file.Close() }()
 	decoder := xml.NewDecoder(file)
-	var nodes, titles, closeButtons, waitButtons int
+	var signature launcherSignature
 	var root bool
 	for {
 		token, err := decoder.Token()
@@ -112,7 +114,7 @@ func launcherANRMarker(dir string) string {
 		if start.Name.Local != "node" {
 			return "unknown"
 		}
-		nodes++
+		signature.nodes++
 		var pkg, id, text string
 		for _, attr := range start.Attr {
 			switch attr.Name.Local {
@@ -127,25 +129,185 @@ func launcherANRMarker(dir string) string {
 		if pkg != "android" {
 			continue
 		}
-		switch id {
-		case "android:id/alertTitle":
-			if strings.ReplaceAll(text, "’", "'") == "Pixel Launcher isn't responding" {
-				titles++
-			}
-		case "android:id/aerr_close":
-			closeButtons++
-		case "android:id/aerr_wait":
-			waitButtons++
-		}
+		signature.observe(id, text)
 	}
-	if nodes == 0 || titles > 1 || closeButtons > 1 || waitButtons > 1 {
+	return signature.marker()
+}
+
+type launcherSignature struct{ nodes, titles, closeButtons, waitButtons int }
+
+func (s *launcherSignature) observe(id, text string) {
+	switch id {
+	case "android:id/alertTitle":
+		if strings.ReplaceAll(text, "’", "'") == "Pixel Launcher isn't responding" {
+			s.titles++
+		}
+	case "android:id/aerr_close":
+		s.closeButtons++
+	case "android:id/aerr_wait":
+		s.waitButtons++
+	}
+}
+
+func (s launcherSignature) marker() string {
+	if s.nodes == 0 || s.titles > 1 || s.closeButtons > 1 || s.waitButtons > 1 {
 		return "unknown"
 	}
-	if titles == 1 && closeButtons == 1 && waitButtons == 1 {
+	if s.titles == 1 && s.closeButtons == 1 && s.waitButtons == 1 {
 		return "candidate"
 	}
-	if titles == 1 {
+	if s.titles == 1 {
 		return "unknown"
 	}
 	return "no_match"
+}
+
+func TestANRFailedStepSummary(t *testing.T) {
+	const commands = `[{"metadata":{"status":"WARNED","sequenceNumber":0}},{"metadata":{"status":"FAILED","sequenceNumber":1}}]`
+	const dialog = `{"children":[{"attributes":{"resource-id":"android:id/alertTitle","text":"Pixel Launcher isn't responding"}},{"attributes":{"resource-id":"android:id/aerr_close"}},{"attributes":{"resource-id":"android:id/aerr_wait"}}]}`
+	for _, tc := range []struct{ name, metadata, tree, shot, want string }{
+		{"matched", commands, dialog, "step-002-private.png", "step_screenshot=present step_pixel_launcher_anr=candidate"},
+		{"wrong screenshot", commands, `{"attributes":{"text":"private"}}`, "step-001-private.png", "step_screenshot=unknown step_pixel_launcher_anr=no_match"},
+		{"partial", commands, dialog[:20], "step-002-private.png", "step_screenshot=present step_pixel_launcher_anr=unknown"},
+		{"missing sequence", `[{"metadata":{"status":"FAILED"}}]`, dialog, "step-002-private.png", "step_screenshot=unknown step_pixel_launcher_anr=unknown"},
+		{"duplicate sequence", strings.Replace(commands, ":0", ":1", 1), dialog, "step-002-private.png", "step_screenshot=unknown step_pixel_launcher_anr=unknown"},
+		{"different stem", commands, dialog, "step-002-other.png", "step_screenshot=unknown step_pixel_launcher_anr=unknown"},
+		{"multiple failures", strings.Replace(commands, "WARNED", "FAILED", 1), dialog, "step-002-private.png", "step_screenshot=unknown step_pixel_launcher_anr=unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			const base = "maestro-artifacts/android/"
+			for name, data := range map[string]string{
+				"maestro-exit-code":                             "37",
+				base + "commands.json":                          tc.metadata,
+				base + "screen-hierarchy/step-001-private.json": dialog,
+				base + "screen-hierarchy/step-002-private.json": tc.tree,
+				base + "screenshots/" + tc.shot:                 "private",
+			} {
+				path := filepath.Join(dir, name)
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := writeANRTrialSummary(dir, "failed", anrMetadataResult{}, ""); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(filepath.Join(dir, "trial-summary.md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(data), tc.want) || strings.Contains(string(data), "private") {
+				t.Errorf("want %s, got %s", tc.want, data)
+			}
+		})
+	}
+}
+
+func failedStepEvidence(dir string) (string, string) {
+	root, err := os.OpenRoot(filepath.Join(dir, "maestro-artifacts"))
+	if err != nil {
+		return "unknown", "unknown"
+	}
+	defer func() { _ = root.Close() }()
+	var commands []struct {
+		Metadata struct {
+			Status         string
+			SequenceNumber *uint32
+		}
+	}
+	if !readStepJSON(root, "android/commands.json", &commands) {
+		return "unknown", "unknown"
+	}
+	seen := make(map[uint32]bool)
+	var failed *uint32
+	for _, cmd := range commands {
+		seq := cmd.Metadata.SequenceNumber
+		if seq == nil || seen[*seq] || cmd.Metadata.Status == "" {
+			return "unknown", "unknown"
+		}
+		seen[*seq] = true
+		if cmd.Metadata.Status == "FAILED" {
+			if failed != nil {
+				return "unknown", "unknown"
+			}
+			failed = seq
+		}
+	}
+	if failed == nil {
+		return "unknown", "unknown"
+	}
+	prefix := fmt.Sprintf("step-%03d", uint64(*failed)+1)
+	shot := stepArtifact(root, "android/screenshots", prefix, ".png")
+	tree := stepArtifact(root, "android/screen-hierarchy", prefix, ".json")
+	if shot != "" && tree != "" && shot != tree {
+		return "unknown", "unknown"
+	}
+	screenshot := "unknown"
+	if shot != "" {
+		screenshot = "present"
+	}
+	var node stepNode
+	var signature launcherSignature
+	if tree == "" || !readStepJSON(root, "android/screen-hierarchy/"+tree+".json", &node) || !node.collect(&signature) {
+		return screenshot, "unknown"
+	}
+	return screenshot, signature.marker()
+}
+
+func stepArtifact(root *os.Root, dir, prefix, ext string) string {
+	folder, err := root.Open(dir)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = folder.Close() }()
+	entries, err := folder.ReadDir(1025)
+	if (err != nil && err != io.EOF) || len(entries) > 1024 {
+		return ""
+	}
+	var found string
+	for _, entry := range entries {
+		stem, ok := strings.CutSuffix(entry.Name(), ext)
+		if !ok || (stem != prefix && !strings.HasPrefix(stem, prefix+"-")) {
+			continue
+		}
+		info, err := entry.Info()
+		if found != "" || err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return ""
+		}
+		found = stem
+	}
+	return found
+}
+
+func readStepJSON(root *os.Root, name string, dest any) bool {
+	info, err := root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 4<<20 {
+		return false
+	}
+	data, err := root.ReadFile(name)
+	return err == nil && json.Unmarshal(data, dest) == nil
+}
+
+type stepNode struct {
+	Attributes map[string]string
+	Children   []stepNode
+}
+
+func (n stepNode) collect(s *launcherSignature) bool {
+	if len(n.Attributes) == 0 && len(n.Children) == 0 {
+		return false
+	}
+	if len(n.Attributes) > 0 {
+		s.nodes++
+		s.observe(n.Attributes["resource-id"], n.Attributes["text"])
+	}
+	for _, child := range n.Children {
+		if !child.collect(s) {
+			return false
+		}
+	}
+	return true
 }
