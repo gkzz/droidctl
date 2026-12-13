@@ -3,14 +3,12 @@ package adb
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -19,13 +17,8 @@ import (
 )
 
 func TestManagedServerRejectsReplacement(t *testing.T) {
-	path := adbTestSocketPath(t)
-	listenADBTestSocket(t, path)
-	identity, err := os.Lstat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := &ManagedServer{socket: path, identity: identity, ctx: t.Context()}
+	server, _ := newManagedTestServer(t)
+	path := server.socket
 	if err := os.Rename(path, path+".original"); err != nil {
 		t.Fatal(err)
 	}
@@ -33,144 +26,71 @@ func TestManagedServerRejectsReplacement(t *testing.T) {
 	if _, err := server.ListDevices(t.Context()); !errors.Is(err, ErrManagedServerLost) {
 		t.Fatalf("ListDevices error = %v, want loss of original server", err)
 	}
-	if err := replacement.SetDeadline(time.Now()); err != nil {
+	// An expired deadline can hide a connection already queued by ListDevices.
+	if err := replacement.SetDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
-	if conn, err := replacement.Accept(); err == nil {
+	conn, err := replacement.Accept()
+	if err == nil {
 		_ = conn.Close()
 		t.Fatal("connected to replacement listener")
+	}
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("replacement Accept error = %v, want deadline exceeded", err)
 	}
 }
 
 func TestManagedServerChecksOnlySelectedTransport(t *testing.T) {
-	path := adbTestSocketPath(t)
-	listener := listenADBTestSocket(t, path)
-	identity, err := os.Lstat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := &ManagedServer{socket: path, identity: identity, ctx: t.Context()}
-	requests := make(chan string, 2)
-	rows := "serial-z\tdevice transport_id:9\n"
-	go serveADBTestRequest(listener, fmt.Sprintf("OKAY%04x%s", len(rows), rows), requests)
+	server, listener := newManagedTestServer(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	// The device disappeared after discovery. There is no fallback by serial.
+
+	expectADBRequest(t, listener, "host:devices-l", adbTestFrame("OKAY", managedDeviceRow))
 	devices, err := server.ListDevices(ctx)
 	if err != nil || len(devices) != 1 {
 		t.Fatalf("ListDevices = %v, %v", devices, err)
 	}
-	if got := <-requests; got != "host:devices-l" {
-		t.Fatalf("discovery request = %q", got)
-	}
-	go serveADBTestRequest(listener, "FAIL0013transport not found", requests)
+
+	// The device disappeared after discovery. There is no fallback by serial.
+	expectADBRequest(t, listener, "host:transport-id:9", adbTestFrame("FAIL", "transport not found"))
 	if err := server.CheckTransport(ctx, devices[0].TransportID); err == nil || !strings.Contains(err.Error(), "transport not found") {
 		t.Fatalf("CheckTransport = %v, want transport failure", err)
-	}
-	if got := <-requests; got != "host:transport-id:9" {
-		t.Fatalf("transport request = %q", got)
 	}
 }
 
 func TestManagedCheckTransportAcceptsSameIDAfterOfflineSnapshot(t *testing.T) {
-	path := adbTestSocketPath(t)
-	listener := listenADBTestSocket(t, path)
-	identity, err := os.Lstat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	online, err := os.ReadFile("testdata/transport-reconnect/online.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	offline, err := os.ReadFile("testdata/transport-reconnect/offline.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := &ManagedServer{socket: path, identity: identity, ctx: t.Context()}
+	server, listener := newManagedTestServer(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	requests := make(chan string, 4)
-	for _, step := range []struct {
-		state State
-		rows  []byte
+
+	var originalID uint64
+	for i, step := range []struct {
+		fixture string
+		state   State
 	}{
-		{"device", online},
-		{"offline", offline},
-		{"device", online},
+		{"online.txt", "device"},
+		{"offline.txt", "offline"},
+		{"online.txt", "device"},
 	} {
-		go serveADBTestRequest(listener, fmt.Sprintf("OKAY%04x%s", len(step.rows), step.rows), requests)
+		rows := reconnectSnapshot(t, step.fixture)
+		expectADBRequest(t, listener, "host:devices-l", adbTestFrame("OKAY", rows))
 		devices, err := server.ListDevices(ctx)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("snapshot %d: %v", i+1, err)
 		}
-		if got := <-requests; got != "host:devices-l" {
-			t.Fatalf("discovery request = %q", got)
+		if len(devices) != 1 || devices[0].State != step.state || devices[0].TransportID == nil || *devices[0].TransportID != 1 {
+			t.Fatalf("snapshot %d = %v, want one %s transport with ID 1", i+1, devices, step.state)
 		}
-		if len(devices) != 1 || devices[0].State != step.state ||
-			devices[0].TransportID == nil || *devices[0].TransportID != 1 {
-			t.Fatalf("discovery = %v, want one %s transport with ID 1", devices, step.state)
+		if i == 0 {
+			originalID = *devices[0].TransportID
 		}
 	}
 
-	// Selection checks the current transport. A successful reply leaves
-	// continuity across the offline snapshot to the caller.
-	go serveADBTestRequest(listener, "OKAY", requests)
-	originalID := uint64(1)
+	// The original ID can still be selected. That does not prove continuity.
+	expectADBRequest(t, listener, "host:transport-id:1", "OKAY")
 	if err := server.CheckTransport(ctx, &originalID); err != nil {
 		t.Fatal(err)
 	}
-	if got := <-requests; got != "host:transport-id:1" {
-		t.Fatalf("transport request = %q", got)
-	}
-}
-
-func adbTestSocketPath(t *testing.T) string {
-	t.Helper()
-	// macOS limits Unix socket paths to 103 bytes.
-	dir, err := os.MkdirTemp("/tmp", "droidctl-test-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(dir); err != nil {
-			t.Error(err)
-		}
-	})
-	return filepath.Join(dir, "adb.sock")
-}
-
-func listenADBTestSocket(t *testing.T, path string) *net.UnixListener {
-	t.Helper()
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	return listener
-}
-
-func serveADBTestRequest(listener *net.UnixListener, response string, requests chan<- string) {
-	conn, err := listener.Accept()
-	if err != nil {
-		return
-	}
-	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-	var length [4]byte
-	if _, err := io.ReadFull(conn, length[:]); err != nil {
-		return
-	}
-	size, err := strconv.ParseUint(string(length[:]), 16, 16)
-	if err != nil {
-		return
-	}
-	request := make([]byte, size)
-	if _, err := io.ReadFull(conn, request); err != nil {
-		return
-	}
-	requests <- string(request)
-	_, _ = io.WriteString(conn, response)
 }
 
 func TestManagedServerStartupFailure(t *testing.T) {
@@ -227,15 +147,6 @@ func TestManagedStderr(t *testing.T) {
 			}
 		})
 	}
-}
-
-func writeADBScript(t *testing.T, body string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "adb")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return path
 }
 
 func TestManagedServerLifecycle(t *testing.T) {
@@ -324,7 +235,7 @@ func TestManagedServerReadinessFailure(t *testing.T) {
 		{name: "probe timeout", deadline: 15 * time.Second, want: context.DeadlineExceeded},
 		{name: "caller deadline", deadline: 2 * time.Second, want: context.DeadlineExceeded},
 		{name: "caller cancellation", deadline: 15 * time.Second, cancelProbe: true, want: context.Canceled},
-		{name: "invalid version", deadline: 15 * time.Second, response: "OKAY0004oops"},
+		{name: "invalid version", deadline: 15 * time.Second, response: adbTestFrame("OKAY", "oops")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			notifyPath := adbTestSocketPath(t)
@@ -418,92 +329,4 @@ func TestManagedServerReadinessFailure(t *testing.T) {
 			}
 		})
 	}
-}
-
-func managedADBTestExecutable(t *testing.T) string {
-	t.Helper()
-	testBin, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("DROIDCTL_ADB_TEST_BINARY", testBin)
-	return writeADBScript(t, `exec "$DROIDCTL_ADB_TEST_BINARY" -test.run '^TestManagedADBChild$' -- droidctl-adb-helper "$@" 1>&2`)
-}
-
-func TestManagedADBChild(t *testing.T) {
-	args := flag.Args()
-	if len(args) == 0 || args[0] != "droidctl-adb-helper" {
-		return
-	}
-	if got := strings.Join(args[1:], " "); got != "-L acceptfd:3 server nodaemon" {
-		t.Fatalf("unexpected ADB arguments: %s", got)
-	}
-	if got := syscall.Getpgrp(); got != os.Getpid() {
-		t.Fatalf("ADB process group = %d, want own group %d", got, os.Getpid())
-	}
-	fd := os.NewFile(3, "inherited ADB listener")
-	listener, err := net.FileListener(fd)
-	_ = fd.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = listener.Close() }()
-	for {
-		conn, err := listener.Accept()
-		if err != nil {
-			t.Fatal(err)
-		}
-		request, err := readADBString(conn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		switch request {
-		case "host:version":
-			err = serveADBTestVersion(conn, listener.Addr().String())
-		case "host:devices-l":
-			rows := "serial-z\tdevice transport_id:9\n"
-			_, err = fmt.Fprintf(conn, "OKAY%04x%s", len(rows), rows)
-		case "host:test-block":
-			if _, err = io.WriteString(conn, "OKAY"); err == nil {
-				_, err = io.Copy(io.Discard, conn)
-			}
-		case "host:test-exit":
-			_, _ = fmt.Fprintf(os.Stderr, "%17000s\ntest server exited\n", "")
-			os.Exit(17)
-		default:
-			t.Fatalf("unexpected ADB request: %q", request)
-		}
-		_ = conn.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-func serveADBTestVersion(conn net.Conn, socket string) error {
-	notifyPath := os.Getenv("DROIDCTL_ADB_TEST_NOTIFY")
-	if notifyPath == "" {
-		_, err := io.WriteString(conn, "OKAY00040029")
-		return err
-	}
-	notify, err := net.Dial("unix", notifyPath)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = notify.Close() }()
-	if _, err := fmt.Fprintln(notify, os.Getpid(), socket); err != nil {
-		return err
-	}
-	if response := os.Getenv("DROIDCTL_ADB_TEST_VERSION"); response != "" {
-		var proceed [1]byte
-		if _, err := io.ReadFull(notify, proceed[:]); err != nil {
-			return err
-		}
-		if _, err := io.WriteString(conn, response); err != nil {
-			return err
-		}
-	}
-	// Keep the helper alive even after the parent closes the probe.
-	_, err = io.Copy(io.Discard, notify)
-	return err
 }

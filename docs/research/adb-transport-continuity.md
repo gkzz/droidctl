@@ -239,6 +239,80 @@ Select the transport and run each service on the same smart socket.
 Invalidate the session permanently on server loss, transport loss, or uncertain continuity. Apply the same gate to cleanup.
 Track the remaining transport and environment checks in [issue #15][pinning] and [issue #17][validation].
 
+## Proposed implementation plan for issue #15
+
+The first question is whether the server can prevent a request from reaching a replacement connection.
+A successful lookup before dispatch and a successful check afterward leave the interval between them unobserved.
+Keep device services disabled while that question remains open.
+
+### What the client can establish today
+
+| Mechanism | What it establishes | Remaining gap |
+| --- | --- | --- |
+| ADB executable with a host, port and transport ID | The client can address a server and request a transport by number. | The executable can replace the server. A replacement can assign the same number. |
+| Private listener and owned foreground server | The [managed client](../../internal/adb/managed.go) reserves the listener and checks its identity before and after dialing. | A transport can reconnect inside that server. The design assumes trusted processes under the same user account. |
+| Managed discovery followed by `CheckTransport` | The server accepted the ID on a temporary connection. | The check closes that socket. Its result cannot authorize a later request. |
+
+The [managed server contract](../specs/adb.md#managed-server) accepts IDs from 1 through 2⁶⁴ − 1.
+The [managed tests](../../internal/adb/managed_test.go) already exercise socket replacement and successful selection of the same ID after an offline snapshot.
+Keep that last test as evidence of the limit of a point-in-time check.
+
+### Disconnect during dispatch
+
+The [loopback probe](../../scripts/research/adb-transport-continuity.py) already compares stale and fresh selections after a reconnect.
+Keep those cases as controls. Extend the probe to disconnect during dispatch and record requests on both connections.
+Use explicit synchronization between the client and peers to place the disconnect at each boundary.
+Record which peer received each ADB `OPEN`, the client outcome and the order of tracker updates.
+
+1. Establish a control where the original peer receives the marker exactly once without a disconnect.
+2. Reconnect after discovery but before selection. Delay consumption of tracker updates until the request finishes.
+3. Reconnect after transport selection but before the service request on that socket.
+4. Disconnect after the original peer receives the request but before it replies. Check both peers for a second request.
+
+Use a distinct marker for each request. Confirm that a fresh selection outside the original session reaches the replacement peer.
+If the replacement can receive the original marker, reject the candidate mechanism.
+Treat delivery as unknown if a control fails, the peer trace is incomplete or the client only observes EOF.
+Receipt of `OPEN` shows routing. It cannot prove device-side execution.
+
+### Conditions for enabling a session
+
+Require a server guarantee that ties the discovered connection to service dispatch.
+One possible guarantee would let the server reject a changed connection generation when opening the service.
+Another would be a reliably identifiable transport class where every reconnect retires the original ID.
+Neither guarantee has been verified.
+In the [host probes](#host-observations), the `get-devpath` and `host:transport-local` responses could not distinguish emulator registration from ordinary TCP registration.
+
+| Boundary | Required behavior and test |
+| --- | --- |
+| Discovery | Select from the owned server. Reject a missing or zero ID before reserving diagnostic output. Test the maximum ID and reject overflow during parsing. |
+| Before dispatch | Replace the server with one reporting the same serial and ID. Assert that the replacement receives no service request. |
+| Selection | Select the original ID and send the service on one socket. Reject a changed ID even when the serial matches. Never select by serial again. |
+| During dispatch | On uncertain delivery, preserve the original failure and invalidate the session. Assert that no retry reaches either peer. |
+| After loss | Reject every later service, including remote cleanup. Preserve saved files and mark remaining [diagnostics](../specs/diagnostics.md) as skipped. |
+| Cancellation | Allow bounded remote cleanup only while continuity remains proven. Always release local resources and close the owned server. |
+
+### Environment and lifecycle
+
+Keep the private listener for device operations. It lets the caller reserve the endpoint across requests without taking over a user's server.
+Leave ordinary device listing on the [configured endpoint](../specs/cli.md#configuration).
+Review explicit overrides with [#16](https://github.com/gkzz/droidctl/issues/16) before exposing device commands.
+
+The client currently creates the socket directory under `/tmp`. A short path helps with Unix socket length limits.
+Test the platform temporary directory first, including a short `TMPDIR`, a long path and an unwritable directory.
+Try a shorter generated name before choosing a fallback. Report permission failures without silently changing directories.
+
+The separate process group leaves time for cleanup after a terminal interrupt.
+The [host probe](#host-observations) also found that a server could outlive a killed parent.
+Test cancellation and abrupt parent death separately with a supervisor that can reap the test child.
+Do not use a shared server shutdown command to reclaim an orphan.
+
+### Pull request sequence
+
+1. Add the controlled disconnect cases and record their limits. Keep all new service requests inside the research probe.
+2. Review temporary paths and child lifetime independently of transport support. Cover startup failure, cancellation and concurrent close on supported hosts.
+3. Test a binding guarantee against the traces and the [real environment matrix][validation]. Include USB coexistence and emulator reconnects without an observed offline state.
+4. Once the tests confirm the guarantee, add the session and connect the read-only diagnostics source. Keep dismissal subject to [ANR revalidation](../specs/anr.md#dismissal).
+
 [transport]: https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/transport.cpp#257
 [requests]: https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/adb.cpp#1123
 [tracker]: https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/transport.cpp#707
