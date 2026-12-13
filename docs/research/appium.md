@@ -16,6 +16,25 @@
 | Generic dialog action | `mobileDismissAlert()` forwards an optional button label to the UiAutomator2 session server's `/alert/dismiss` endpoint. | [UiAutomator2 driver source at 2a1d81f](https://github.com/appium/appium-uiautomator2-driver/blob/2a1d81f00244a4f9b54d07366e77b9d44aec8730/lib/commands/alert.ts), [Apache-2.0](https://github.com/appium/appium-uiautomator2-driver/blob/2a1d81f00244a4f9b54d07366e77b9d44aec8730/LICENSE) |
 | Historical ANR handling | [PR #1677](https://github.com/appium/appium/pull/1677) introduced bootstrap UI watchers for automatic dismissal of ANR and crash dialogs. | [Merge revision 4b5a835](https://github.com/appium/appium/commit/4b5a83550be0a0fa1d8fcfc99291c98f371f6d11), [Apache-2.0 license notice](https://github.com/appium/appium/blob/4b5a83550be0a0fa1d8fcfc99291c98f371f6d11/LICENSE) |
 
+## Emulator readiness and framework stability
+
+[UiAutomator2 #851](https://github.com/appium/appium-uiautomator2-driver/issues/851) reports Settings initialization failures on a newly launched emulator.
+[Appium #14209](https://github.com/appium/appium/issues/14209) describes a connected device where the Settings helper failed to start. Neither report establishes a `system_server` restart.
+
+[appium-adb PR #815](https://github.com/appium/appium-adb/pull/815/files) revised `waitForEmulatorReady()` on October 3, 2025.
+Every three seconds it checks for `sys.boot_completed=1` and a stopped or empty `init.svc.bootanim`.
+It then looks for `activity`, `package`, and `window` in `service list`. It does not track PID stability.
+See [merge 2a81808](https://github.com/appium/appium-adb/commit/2a81808e7beaf50c831640df7d3e8e5faca8c937) and its [Apache-2.0 license](https://github.com/appium/appium-adb/blob/2a81808e7beaf50c831640df7d3e8e5faca8c937/LICENSE).
+
+The [UiAutomator2 capabilities](https://appium.github.io/appium-uiautomator2-driver/latest/reference/capabilities/) describe `allowDelayAdb`, enabled by default, which permits `-delay-adb` on supported emulators.
+[Appium #14347](https://github.com/appium/appium/issues/14347) suggests investigating `-no-boot-anim` during helper initialization.
+
+At `ba7ad47`, `adbExec()` checks the error message, stdout and stderr for a protocol fault with no status, a missing device or a device still connecting.
+It can repeat the command once after device discovery. A broken pipe alone matches none of those patterns.
+
+The [4096 MB trial](pixel-launcher-anr-feasibility.md#4096-mb-ram-trial-and-reboot-comparison) recorded a PID change before installation and unavailable services during the install failure.
+Those observations leave the cause open. The [startup comparison](pixel-launcher-anr-feasibility.md#emulator-startup-comparison) tests the two flags independently of readiness and guest reboot.
+
 ## Proposed droidctl decisions
 
 | Area | Adopt | Exclude from v0.1.0 |
@@ -31,6 +50,8 @@ Use the [Appium extension CLI documentation](https://appium.io/docs/en/latest/re
 
 ## Open questions
 
+- Does delayed ADB access change restart frequency or the window in which we can observe restarts?
+- Can the official ADB CLI reproduce the failure without an APK or adapter on both 4 KB and 16 KB Android 17 images?
 - Compare moved ADB, session initialization, and Doctor code against the pinned standalone versions before using monorepo implementation details.
 - Inspect the UiAutomator2 server's alert selection and tests before drawing conclusions about which buttons it chooses.
 - Verify the foreground UI and dismissal control exposed by `uiautomator dump` on the target emulator. The Appium watchers and driver endpoint do not establish what that command exposes.
