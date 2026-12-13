@@ -225,3 +225,19 @@ printf '%s %s' "$ADB_SERVER_SOCKET" "$ANDROID_ADB_SERVER_PORT"
 		t.Fatalf("emulator received ADB socket and port %q", got)
 	}
 }
+
+func TestFinishObservationRequiresVerifiedPageSize(t *testing.T) {
+	for _, tc := range []struct {
+		match        string
+		status, want int
+	}{
+		{"true", 0, 0}, {"false", 0, 2}, {"unavailable", 0, 2},
+		{"false", 1, 1}, {"false", 130, 130}, {"unavailable", 130, 130},
+	} {
+		run := trial{pageMatch: tc.match, observationStatus: tc.status}
+		run.finishObservation()
+		if run.trialStatus != tc.want {
+			t.Errorf("pageMatch=%s observation=%d: got %d, want %d", tc.match, tc.status, run.trialStatus, tc.want)
+		}
+	}
+}

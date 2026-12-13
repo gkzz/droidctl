@@ -184,10 +184,7 @@ func (t *trial) execute() error {
 	t.captureFinalLogcat()
 	t.classify("final", "framework-control-logcat.log", "framework-control-final-logcat.log")
 	t.collectGuestMetadata()
-	t.trialStatus = t.observationStatus
-	if t.pageMatch == "false" {
-		t.trialStatus = 2
-	}
+	t.finishObservation()
 	fmt.Printf("Framework control result: backend=adb_cli expected_page_size=%s actual_page_size=%s boot_only=true samples=%d system_server_pid_changes=%d system_server_pid_unavailable=%d pm_probe_failures=%d observation_status=%s observation_seconds=%d\n",
 		t.cfg.expectedPageSize, t.pageSize, t.samples, t.pidChanges, t.pidUnavailable, t.pmFailures, t.observationResult, t.observationSeconds)
 	return nil
@@ -994,4 +991,11 @@ func deviceCount(output string) int {
 		}
 	}
 	return count
+}
+
+func (t *trial) finishObservation() {
+	t.trialStatus = t.observationStatus
+	if t.trialStatus == 0 && t.pageMatch != "true" {
+		t.trialStatus = 2
+	}
 }
