@@ -27,6 +27,7 @@ type anrUnicodeTrial struct {
 	bootReady                    time.Time
 	initialPID, lastPID          string
 	metadataResult               anrMetadataResult
+	firstAttemptTiming           string
 	output                       io.Writer
 }
 
@@ -345,8 +346,14 @@ func (trial *anrUnicodeTrial) runFlow(ctx context.Context, version string) int {
 	cmd.Dir, cmd.Env = trial.checkout, append(filtered, "GITHUB_WORKSPACE="+workspace)
 	logWriter := &anrBoundedFile{file: log, remaining: 32 * 1024 * 1024}
 	cmd.Stdout, cmd.Stderr = logWriter, logWriter
+	started := time.Now()
 	status = anrExitCode(flowCtx, runANRProcess(cmd, 10*time.Second))
+	elapsed := time.Since(started)
 	cancel()
+	if cmd.Process != nil {
+		trial.firstAttemptTiming = fmt.Sprintf("maestro_first_attempt_ms=%d", elapsed.Milliseconds())
+		trial.report("%s\n", trial.firstAttemptTiming)
+	}
 	logErr := log.Close()
 	exitErr := trial.write("maestro-exit-code", strconv.Itoa(status)+"\n")
 	trial.report("Original flow exit code %d\n", status)

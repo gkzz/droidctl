@@ -102,6 +102,9 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 			details = append(details, fmt.Sprintf("Boot-only framework observation: `framework_observation_status=%s framework_observed_ms=%d %s`",
 				observationStatus, observedFor.Milliseconds(), monitor.counts.logLine()))
 		}
+		if trial.firstAttemptTiming != "" {
+			details = append(details, "Unicode first attempt: `"+trial.firstAttemptTiming+"`")
+		}
 		details = append(details, watchdogSummaries...)
 		if err := writeANRTrialSummary(evidence, result, trial.metadataResult, frameworkStats.logLine(frameworkStatus, frameworkWait), details...); err != nil {
 			t.Error("write trial summary:", err)
