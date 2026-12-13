@@ -134,7 +134,7 @@ def report_transport_metadata(path, transport_id):
             print("Local transport selector accepted the sole transport")
 
 
-def probe(path, tcp, address):
+def probe(path, tcp, address, dispatch):
     print(f"ADB server protocol: {query(path, 'host:version').decode('ascii')}")
     if query(path, "host:devices-l").strip():
         raise RuntimeError("Expected an empty private server before the probe")
@@ -152,12 +152,37 @@ def probe(path, tcp, address):
                 if not re.search(rb"\sdevice\s", read_frame(tracker)):
                     raise RuntimeError("Expected the initial online tracker snapshot")
                 request(pinned, f"host:transport-id:{before}")
-                first.shutdown(socket.SHUT_RDWR)
-                first.close()
-                observe_reconnect(path, tcp, address, before, tracker, pinned)
+                if dispatch:
+                    probe_dispatch(path, tcp, address, before, tracker, pinned, first)
+                else:
+                    first.shutdown(socket.SHUT_RDWR)
+                    first.close()
+                    observe_reconnect(path, tcp, address, before, tracker, pinned)
 
 
-def observe_reconnect(path, tcp, address, before, tracker, pinned):
+def probe_dispatch(path, tcp, address, before, tracker, pinned, first):
+    original = []
+    control = "shell:echo droidctl-control"
+    pending = "shell:echo droidctl-pending"
+    verify_open(path, before, first, original, control, "Original")
+    observe_peer(first, original, "Original")
+    if original != [control.encode()]:
+        raise RuntimeError(f"Unexpected control trace: {original!r}")
+
+    with smart_socket(path) as client:
+        request(client, f"host:transport-id:{before}")
+        send_request(client, pending)
+        # The OPEN itself is the barrier. Never acknowledge this stream.
+        expect_open(first, original, pending, "Original")
+        observe_peer(first, original, "Original")
+        if original != [control.encode(), pending.encode()]:
+            raise RuntimeError(f"Unexpected original trace: {original!r}")
+        first.shutdown(socket.SHUT_RDWR)
+        first.close()
+        observe_reconnect(path, tcp, address, before, tracker, pinned, client)
+
+
+def observe_reconnect(path, tcp, address, before, tracker, pinned, pending=None):
     with closing(accept_peer(tcp)) as second:
         greet_peer(second)
         after = online_id(path, address)
@@ -165,7 +190,7 @@ def observe_reconnect(path, tcp, address, before, tracker, pinned):
         if before != after:
             raise RuntimeError("The reconnect did not retain the transport ID")
 
-        verify_replacement_peer(path, second, pinned, before)
+        verify_replacement_peer(path, second, pinned, before, pending)
         print("Fresh selection reached the second TCP connection before tracker read")
 
         states = []
@@ -180,25 +205,56 @@ def observe_reconnect(path, tcp, address, before, tracker, pinned):
             raise RuntimeError("Expected a disconnect snapshot followed by reconnect")
 
 
-def receive_peer_packet(peer, received):
+def receive_peer_packet(peer, received, label):
     command, local_id, payload = read_packet(peer)
     service = payload.rstrip(b"\0")
     if command == b"OPEN":
         received.append(service)
-        print(f"Replacement peer received OPEN: {service!r}", flush=True)
+        print(f"{label} peer received OPEN: {service!r}", flush=True)
     return command, local_id, service
 
 
-def observe_peer(peer, received):
+def observe_peer(peer, received, label="Replacement"):
     deadline = time.monotonic() + PEER_OBSERVATION_SECONDS
     while select.select([peer], [], [], max(0, deadline - time.monotonic()))[0]:
-        receive_peer_packet(peer, received)
+        receive_peer_packet(peer, received, label)
         if time.monotonic() >= deadline:
             break
 
 
-def verify_replacement_peer(path, peer, pinned, fresh_id):
+def expect_open(peer, received, marker, label):
+    while True:
+        command, local_id, service = receive_peer_packet(peer, received, label)
+        if command == b"CLSE":
+            continue
+        if command != b"OPEN" or service != marker.encode():
+            raise RuntimeError(f"Expected {marker!r} on {label} peer")
+        return local_id
+
+
+def verify_open(path, transport_id, peer, received, marker, label):
+    with smart_socket(path) as client:
+        request(client, f"host:transport-id:{transport_id}")
+        send_request(client, marker)
+        local_id = expect_open(peer, received, marker, label)
+        send_packet(peer, b"OKAY", 1, local_id)
+        expect_okay(client)
+        if marker != FRESH_SERVICE:
+            print(f"Client received OKAY for {marker}")
+
+
+def verify_replacement_peer(path, peer, pinned, fresh_id, pending=None):
     received = []
+    if pending is not None:
+        observe_peer(peer, received)
+        try:
+            expect_okay(pending)
+        except (EOFError, ConnectionResetError, RequestRejected, TimeoutError) as exc:
+            print(f"Pending client outcome: {type(exc).__name__}")
+        else:
+            raise RuntimeError("Unexpected OKAY for unacknowledged OPEN")
+        observe_peer(peer, received)
+
     try:
         request(pinned, STALE_SERVICE)
     except (EOFError, ConnectionResetError, BrokenPipeError, RequestRejected) as exc:
@@ -210,19 +266,22 @@ def verify_replacement_peer(path, peer, pinned, fresh_id):
     if received:
         raise RuntimeError(f"Replacement peer received a request before fresh selection: {received!r}")
 
-    with smart_socket(path) as fresh:
-        request(fresh, f"host:transport-id:{fresh_id}")
-        send_request(fresh, FRESH_SERVICE)
-        command, local_id, service = receive_peer_packet(peer, received)
-        if command != b"OPEN" or service != FRESH_SERVICE.encode("ascii"):
-            raise RuntimeError("Expected the fresh service OPEN on the replacement connection")
-        send_packet(peer, b"OKAY", 1, local_id)
-        expect_okay(fresh)
-
+    expected = []
+    if pending is not None:
+        delayed = "shell:echo droidctl-delayed-selection"
+        verify_open(path, fresh_id, peer, received, delayed, "Replacement")
+        expected.append(delayed.encode())
+        host, port = peer.getsockname()
+        fresh_id = online_id(path, f"{host}:{port}")
+    verify_open(path, fresh_id, peer, received, FRESH_SERVICE, "Replacement")
+    expected.append(FRESH_SERVICE.encode())
     observe_peer(peer, received)
-    if received != [FRESH_SERVICE.encode("ascii")]:
+    if received != expected:
         raise RuntimeError(f"Unexpected replacement peer OPEN sequence: {received!r}")
-    print("Replacement peer received only the fresh OPEN in the observation window")
+    if pending is None:
+        print("Replacement peer received only the fresh OPEN in the observation window")
+    else:
+        print("Replacement peer received only expected OPENs in the observation window")
 
 
 def notify_emulator(path, port):
@@ -272,7 +331,9 @@ def probe_emulator_registration(path, tcp):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--dispatch", action="store_true", help="disconnect before replying to OPEN")
+    modes.add_argument(
         "--emulator-registration",
         action="store_true",
         help="compare IDs across explicit local-emulator registrations",
@@ -283,6 +344,8 @@ def main():
         parser.error("adb is required on PATH")
     adb = os.path.abspath(adb)
     mode = "emulator-registration" if options.emulator_registration else "tcp-reconnect"
+    if options.dispatch:
+        mode = "dispatch"
     print(f"Probe mode: {mode}")
     print(f"Host: {platform.system()} {platform.machine()}")
     print(f"ADB executable: {adb}")
@@ -308,10 +371,10 @@ def main():
             )
             fd = listener.fileno()
             with tempfile.TemporaryFile() as log:
-                run_server(adb, fd, env, log, path, tcp, address, options.emulator_registration)
+                run_server(adb, fd, env, log, path, tcp, address, options)
 
 
-def run_server(adb, fd, env, log, path, tcp, address, emulator_registration):
+def run_server(adb, fd, env, log, path, tcp, address, options):
     server = subprocess.Popen(
         [adb, "-L", f"acceptfd:{fd}", "server", "nodaemon"],
         pass_fds=(fd,),
@@ -321,10 +384,10 @@ def run_server(adb, fd, env, log, path, tcp, address, emulator_registration):
         start_new_session=True,
     )
     try:
-        if emulator_registration:
+        if options.emulator_registration:
             probe_emulator_registration(path, tcp)
         else:
-            probe(path, tcp, address)
+            probe(path, tcp, address, options.dispatch)
     except Exception:
         end = log.seek(0, os.SEEK_END)
         log.seek(max(0, end - 8192))

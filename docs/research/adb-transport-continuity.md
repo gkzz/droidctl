@@ -259,20 +259,34 @@ Keep that last test as evidence of the limit of a point-in-time check.
 
 ### Disconnect during dispatch
 
-The [loopback probe](../../scripts/research/adb-transport-continuity.py) already compares stale and fresh selections after a reconnect.
-Keep those cases as controls. Extend the probe to disconnect during dispatch and record requests on both connections.
-Use explicit synchronization between the client and peers to place the disconnect at each boundary.
-Record which peer received each ADB `OPEN`, the client outcome and the order of tracker updates.
+Use the [TCP probe setup](#reproduce-the-tcp-probe) and run the following command from the repository root.
 
-1. Establish a control where the original peer receives the marker exactly once without a disconnect.
-2. Reconnect after discovery but before selection. Delay consumption of tracker updates until the request finishes.
-3. Reconnect after transport selection but before the service request on that socket.
-4. Disconnect after the original peer receives the request but before it replies. Check both peers for a second request.
+```sh
+python3 scripts/research/adb-transport-continuity.py --dispatch
+```
 
-Use a distinct marker for each request. Confirm that a fresh selection outside the original session reaches the replacement peer.
-If the replacement can receive the original marker, reject the candidate mechanism.
-Treat delivery as unknown if a control fails, the peer trace is incomplete or the client only observes EOF.
-Receipt of `OPEN` shows routing. It cannot prove device-side execution.
+The probe uses separate smart sockets and distinct markers across one TCP reconnect.
+The original peer closes the connection after receiving the pending `OPEN`, before sending a reply.
+The client waits for the replacement peer to come online before using the socket selected before disconnect.
+It reads tracker updates only after both replacement requests finish.
+
+On Linux x86-64 with Platform-Tools 37.0.1 build `15733141`, both connections had transport ID `1`.
+
+| Marker | Peer that received the OPEN | Client result |
+| --- | --- | --- |
+| `droidctl-control` | Original, once before disconnect | `OKAY` |
+| `droidctl-pending` | Original, once without a reply | ADB returned `FAIL` |
+| `droidctl-stale` | No observed request on the replacement | EOF on the socket selected before disconnect |
+| `droidctl-delayed-selection` | Replacement, using the ID from the original discovery | `OKAY` |
+| `droidctl-fresh` | Replacement, after a new discovery | `OKAY` |
+
+The tracker reported two non-online snapshots followed by an online snapshot in this run.
+Selecting the original ID after reconnect routed the request to the replacement before the client processed those updates.
+
+Neither peer showed a duplicate pending request during observation.
+The probe watches for more packets for 250 ms at each checkpoint. Later delivery remains unknown.
+Treat delivery as unknown if a control fails, a trace is incomplete or the only evidence is EOF.
+An `OPEN` shows routing. The synthetic peers never execute commands.
 
 ### Conditions for enabling a session
 
@@ -308,7 +322,7 @@ Do not use a shared server shutdown command to reclaim an orphan.
 
 ### Pull request sequence
 
-1. Add the controlled disconnect cases and record their limits. Keep all new service requests inside the research probe.
+1. The [dispatch probe](#disconnect-during-dispatch) covers controlled disconnects. Service requests remain inside the research probe.
 2. Review temporary paths and child lifetime independently of transport support. Cover startup failure, cancellation and concurrent close on supported hosts.
 3. Test a binding guarantee against the traces and the [real environment matrix][validation]. Include USB coexistence and emulator reconnects without an observed offline state.
 4. Once the tests confirm the guarantee, add the session and connect the read-only diagnostics source. Keep dismissal subject to [ANR revalidation](../specs/anr.md#dismissal).
