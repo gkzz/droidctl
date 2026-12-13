@@ -72,6 +72,31 @@ This includes the [task's own version check](https://github.com/gkzz/maestro-pla
 It excludes emulator boot, APK installation, the runner's separate version check, and post-flow capture.
 If the task process never starts, the duration is absent. A measured duration of zero means less than one millisecond.
 
+### Trial E results without a guest reboot
+
+Four of five workflow runs reached Maestro. All four Unicode flows passed on the first invocation with exit code 0.
+The median duration was 63,267.5 ms. Each row shows attempt 1, available host memory before boot and guest memory after APK installation.
+
+| Run | Host available (KiB) | Guest MemTotal (KiB) | First attempt (ms) |
+| --- | ---: | ---: | ---: |
+| [49087860091](https://github.com/gkzz/droidctl/actions/runs/49087860091/attempts/1) | 11,931,388 | 4,007,040 | 61,473 |
+| [49091507807](https://github.com/gkzz/droidctl/actions/runs/49091507807/attempts/1) | 8,517,692 | 4,007,052 | 69,557 |
+| [49091510302](https://github.com/gkzz/droidctl/actions/runs/49091510302/attempts/1) | 11,221,864 | 4,007,040 | 65,062 |
+| [49091515490](https://github.com/gkzz/droidctl/actions/runs/49091515490/attempts/1) | 10,680,220 | 4,007,040 | 55,926 |
+
+The first run used droidctl `fd7209d`. The other four used `cfe2b49`, which changed only this document.
+All used Ubuntu 24.04 runner image `20261129.29.1` and the pinned playground revision in [Comparison settings](#comparison-settings).
+
+The four measured runs used the Pixel 9 profile, Emulator 37.3.10, Platform-Tools 37.0.3 and Maestro 2.12.1.
+Each reported Android 17 Google APIs x86-64 build `CE2A.260420.051.A3`, 16 KB pages and product locale `en-US`.
+The effective locale remains unknown.
+
+In run 49091512749, Maven Central returned HTTP 429 while Gradle fetched the Kotlin 2.2.20 plugin BOM.
+Both [attempt 1](https://github.com/gkzz/droidctl/actions/runs/49091512749/attempts/1) and [attempt 2](https://github.com/gkzz/droidctl/actions/runs/49091512749/attempts/2) stopped before Maestro started.
+
+All four partial cold-boot logs reported `am_anr=present`. The summaries identify neither the affected process nor whether a Pixel Launcher dialog appeared.
+None of the five runs had downloadable artifacts at review time.
+
 ### Historical observations
 
 The [Trial E comparison](pixel-launcher-anr-feasibility.md#trial-e-guest-reboot-comparison) used droidctl revision `4776d1d2a692a2c93e119973c5e803c5aefaf157`.
