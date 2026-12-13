@@ -59,6 +59,7 @@ Record effective guest RAM separately. Use `unknown` if no guest measurement is 
 Neither `memory_mb=default` nor available host memory establishes how much RAM the guest received.
 
 The flow requests English and checks Maestro 2.12.1.
+Check the `Effective Android resource configuration` log entry for the locale qualifier.
 Record the effective locale as unknown if only the product default and requested language are available.
 Check that the guest reports `page_size=16384` and `page_size_check=matches` before grouping a run with other 16 KB trials.
 
@@ -88,8 +89,9 @@ The first run used droidctl `fd7209d`. The other four used `cfe2b49`, which chan
 All used Ubuntu 24.04 runner image `20261129.29.1` and the pinned playground revision in [Comparison settings](#comparison-settings).
 
 The four measured runs used the Pixel 9 profile, Emulator 37.3.10, Platform-Tools 37.0.3 and Maestro 2.12.1.
-Each reported Android 17 Google APIs x86-64 build `CE2A.260420.051.A3`, 16 KB pages and product locale `en-US`.
-The effective locale remains unknown.
+All four used revision 8 of the Android 17 Google APIs x86-64 system image with 16 KB pages and build `CE2A.260420.051.A3`.
+Each reported product locale `en-US` and the locale qualifier `en-rUS` in the effective Android resource configuration.
+The `persist.sys.locale` property was unset in all four runs.
 
 In run 49091512749, Maven Central returned HTTP 429 while Gradle fetched the Kotlin 2.2.20 plugin BOM.
 Both [attempt 1](https://github.com/gkzz/droidctl/actions/runs/49091512749/attempts/1) and [attempt 2](https://github.com/gkzz/droidctl/actions/runs/49091512749/attempts/2) stopped before Maestro started.
