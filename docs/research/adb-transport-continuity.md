@@ -279,7 +279,8 @@ Receipt of `OPEN` shows routing. It cannot prove device-side execution.
 Require a server guarantee that ties the discovered connection to service dispatch.
 One possible guarantee would let the server reject a changed connection generation when opening the service.
 Another would be a reliably identifiable transport class where every reconnect retires the original ID.
-Neither guarantee has been verified. The [host observations](#host-observations) rule out using transport metadata alone to qualify emulators.
+Neither guarantee has been verified.
+In the [host probes](#host-observations), the `get-devpath` and `host:transport-local` responses could not distinguish emulator registration from ordinary TCP registration.
 
 | Boundary | Required behavior and test |
 | --- | --- |

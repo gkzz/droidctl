@@ -26,12 +26,17 @@ func TestManagedServerRejectsReplacement(t *testing.T) {
 	if _, err := server.ListDevices(t.Context()); !errors.Is(err, ErrManagedServerLost) {
 		t.Fatalf("ListDevices error = %v, want loss of original server", err)
 	}
-	if err := replacement.SetDeadline(time.Now()); err != nil {
+	// An expired deadline can hide a connection already queued by ListDevices.
+	if err := replacement.SetDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
-	if conn, err := replacement.Accept(); err == nil {
+	conn, err := replacement.Accept()
+	if err == nil {
 		_ = conn.Close()
 		t.Fatal("connected to replacement listener")
+	}
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("replacement Accept error = %v, want deadline exceeded", err)
 	}
 }
 
