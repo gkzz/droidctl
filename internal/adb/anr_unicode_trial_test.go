@@ -97,7 +97,7 @@ func (trial *anrUnicodeTrial) run(ctx context.Context) int {
 	if status := trial.install(ctx, apk); status != 0 {
 		return status
 	}
-	return trial.runFlow(ctx, version)
+	return trial.runFlow(ctx, version, time.Now)
 }
 
 func (trial *anrUnicodeTrial) target(ctx context.Context) bool {
@@ -295,7 +295,7 @@ func (trial *anrUnicodeTrial) install(ctx context.Context, apk string) int {
 
 var anrMaestroVersion = regexp.MustCompile(`(^|\s)2\.12\.1($|\s)`)
 
-func (trial *anrUnicodeTrial) runFlow(ctx context.Context, version string) int {
+func (trial *anrUnicodeTrial) runFlow(ctx context.Context, version string, now func() time.Time) int {
 	env := append(os.Environ(),
 		"MISE_CONFIG_FILE="+filepath.Join(trial.checkout, ".config/mise/config.toml"),
 		"ANDROID_VERSION="+version, "E2E_LOCALE=en", "E2E_FLOW=unicode",
@@ -346,9 +346,9 @@ func (trial *anrUnicodeTrial) runFlow(ctx context.Context, version string) int {
 	cmd.Dir, cmd.Env = trial.checkout, append(filtered, "GITHUB_WORKSPACE="+workspace)
 	logWriter := &anrBoundedFile{file: log, remaining: 32 * 1024 * 1024}
 	cmd.Stdout, cmd.Stderr = logWriter, logWriter
-	started := time.Now()
+	started := now()
 	status = anrExitCode(flowCtx, runANRProcess(cmd, 10*time.Second))
-	elapsed := time.Since(started)
+	elapsed := now().Sub(started)
 	cancel()
 	if cmd.Process != nil {
 		trial.firstAttemptTiming = fmt.Sprintf("maestro_first_attempt_ms=%d", elapsed.Milliseconds())
