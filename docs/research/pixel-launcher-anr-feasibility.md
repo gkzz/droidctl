@@ -406,6 +406,7 @@ It starts and observes the Emulator through the official CLI and uses its own AD
 The control reports `completed` only after the full window. A shorter window reports `incomplete`, cancellation reports `interrupted`, and transport loss reports `transport_lost`.
 Each unfinished observation returns a nonzero status. A completed observation can still record PID changes and Package Manager failures.
 The control requires a verified match between the guest page size and the requested size. A missing or mismatched value changes a successful status to 2 and preserves any earlier failure.
+Cancellation interrupts ADB startup, device discovery, and boot polling, including the delay between attempts. The control exits with status 130 after cleanup.
 The backend records SDK package and tool metadata, AVD configuration, and guest build, page size, display, and memory values. The boot ID stays in private evidence.
 It starts private bounded logcat capture before boot completion and polls PID and Package Manager response for 120 seconds without installing an APK.
 If this backend reproduces process changes, that run does not require APK installation or the Go harness. The observation does not identify whether Android, Emulator, or host caused the failure.

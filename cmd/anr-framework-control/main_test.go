@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gkzz/droidctl/internal/researchanr"
@@ -240,4 +243,26 @@ func TestFinishObservationRequiresVerifiedPageSize(t *testing.T) {
 			t.Errorf("pageMatch=%s observation=%d: got %d, want %d", tc.match, tc.status, run.trialStatus, tc.want)
 		}
 	}
+}
+
+func TestBootWaitsHonorCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	run := trial{ctx: ctx, deadline: time.Now().Add(time.Minute)}
+	for _, wait := range []func() error{run.waitForDevice, run.waitForBoot} {
+		if err := wait(); !errors.Is(err, context.Canceled) {
+			t.Errorf("wait returned %v, want cancellation", err)
+		}
+	}
+}
+
+func TestCancellationInterruptsRetryDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(time.Millisecond, cancel)
+		start := time.Now()
+		if err := waitForRetry(ctx, time.Second); !errors.Is(err, context.Canceled) || time.Since(start) != time.Millisecond {
+			t.Fatalf("retry returned %v after %v", err, time.Since(start))
+		}
+	})
 }

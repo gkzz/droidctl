@@ -107,6 +107,9 @@ func run() int {
 	defer trial.cleanup()
 	if err := trial.execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		if ctx.Err() != nil {
+			return 130
+		}
 		return 1
 	}
 	return trial.trialStatus
@@ -275,6 +278,9 @@ func (t *trial) startADBServer() error {
 	t.adbServer = process
 	listenerDeadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(listenerDeadline) {
+		if err := t.ctx.Err(); err != nil {
+			return err
+		}
 		if !process.alive() {
 			return errors.New("owned ADB server exited")
 		}
@@ -282,13 +288,18 @@ func (t *trial) startADBServer() error {
 		if listenerBelongsTo(output, process.cmd.Process.Pid) {
 			break
 		}
-		time.Sleep(200 * time.Millisecond)
+		if err := waitForRetry(t.ctx, 200*time.Millisecond); err != nil {
+			return err
+		}
 	}
 	if output, _ := t.command(t.ctx, 3*time.Second, "framework-control-listener-final", "ss", "-H", "-ltnp", "sport = :"+adbPort); !listenerBelongsTo(output, process.cmd.Process.Pid) {
 		return errors.New("could not verify the owned loopback ADB listener")
 	}
 	serverDeadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(serverDeadline) {
+		if err := t.ctx.Err(); err != nil {
+			return err
+		}
 		if !process.alive() {
 			return errors.New("owned ADB server exited")
 		}
@@ -299,7 +310,9 @@ func (t *trial) startADBServer() error {
 			}
 			return nil
 		}
-		time.Sleep(200 * time.Millisecond)
+		if err := waitForRetry(t.ctx, 200*time.Millisecond); err != nil {
+			return err
+		}
 	}
 	return errors.New("owned ADB server did not start")
 }
@@ -341,9 +354,21 @@ func (t *trial) startEmulator() error {
 	return nil
 }
 
+func waitForRetry(ctx context.Context, interval time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(interval):
+		return nil
+	}
+}
+
 func (t *trial) waitForDevice() error {
 	deadline := time.Now().Add(10 * time.Minute)
 	for time.Now().Before(deadline) && time.Now().Before(t.deadline) {
+		if err := t.ctx.Err(); err != nil {
+			return err
+		}
 		if !t.emulator.alive() {
 			return errors.New("owned Emulator exited before boot")
 		}
@@ -355,7 +380,9 @@ func (t *trial) waitForDevice() error {
 				return nil
 			}
 		}
-		time.Sleep(time.Second)
+		if err := waitForRetry(t.ctx, time.Second); err != nil {
+			return err
+		}
 	}
 	return errors.New("expected Emulator did not connect")
 }
@@ -536,6 +563,9 @@ func (t *trial) startLogcat() error {
 func (t *trial) waitForBoot() error {
 	deadline := time.Now().Add(10 * time.Minute)
 	for time.Now().Before(deadline) && time.Now().Before(t.deadline) {
+		if err := t.ctx.Err(); err != nil {
+			return err
+		}
 		if !t.emulator.alive() {
 			return errors.New("owned Emulator exited during boot")
 		}
@@ -547,7 +577,9 @@ func (t *trial) waitForBoot() error {
 				return nil
 			}
 		}
-		time.Sleep(time.Second)
+		if err := waitForRetry(t.ctx, time.Second); err != nil {
+			return err
+		}
 	}
 	return errors.New("Android boot completion was not observed")
 }
