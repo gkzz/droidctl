@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -eu
+event() { echo "$1" >> "$state/events"; }
+dir=artifacts/maestro/android/unicode
+case "${0##*/}" in
+  mise|maestro-task)
+    [[ $* == 'run maestro:test-android' ]]
+    if [[ -e $state/events ]]; then
+      event retry
+      mkdir -p "$dir"
+      echo retry > "$dir/maestro.log"
+      [[ $scenario != retry-failed ]] || exit 42
+      exit 0
+    fi
+    event first
+    mkdir -p "$dir/android"
+    echo fixture > "$dir/maestro.log"
+    if [[ $scenario == deviceInfo ]]; then
+      echo "Device server died during 'deviceInfo'" >> "$dir/maestro.log"
+      # Make the log newer than the wrapper marker even on coarse filesystems.
+      touch -d '+1 minute' "$dir/maestro.log"
+    fi
+    [[ $scenario != success ]] || exit 0
+    exit 37 ;;
+  python3)
+    event "$2"
+    case "$2" in
+      detect) [[ $scenario != ordinary && $scenario != incomplete && $scenario != unavailable ]] ;;
+      dismiss) [[ $scenario != dismiss-failed ]] ;;
+      *) exit 99 ;;
+    esac ;;
+  collect)
+    event collect
+    [[ -f $dir/maestro.log && ! -e $1 ]]
+    mkdir "$1"
+    echo PRIVATE
+    echo PRIVATE >&2
+    case "$scenario" in
+      incomplete) exit 3 ;;
+      timeout) exit 124 ;;
+    esac ;;
+  sleep) event sleep ;;
+  *) exit 99 ;;
+esac

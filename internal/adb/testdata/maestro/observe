@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Stand in for mise only inside the synthetic retry experiment.
+set -u
+status=0
+maestro-task "$@" || status=$?
+if [[ $pilot == enabled && ! -e $state/initial ]]; then
+  echo "$status" > "$state/initial" || exit "$status"
+  if (( status != 0 )); then
+    result=0
+    timeout -k 1s 5s "$collector" "$state/snapshot" >/dev/null 2>&1 || result=$?
+    echo "$result" > "$state/collection"
+  fi
+fi
+exit "$status"

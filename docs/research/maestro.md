@@ -123,6 +123,27 @@ The [later wrapper](https://github.com/gkzz/maestro-playground/blob/0ecd80850403
 It keeps the primary output under `artifacts/maestro/android/unicode/` and moves the first ANR attempt under `unicode-first-attempt.*/unicode/` before dismissal.
 If dismissal fails, it restores the original output and returns the first failure. The disconnect branch preserves `maestro-first-attempt.log` in the primary directory.
 
+### Check retry behavior on a Linux host
+
+Run this command from the droidctl root with Bash, GNU coreutils, Git and a local maestro-playground clone containing the PR #75 merge.
+Replace the path with your clone.
+
+```sh
+bash internal/adb/testdata/maestro/check.sh ../maestro-playground
+```
+
+The script reads the later wrapper from Git and checks its SHA-256 digest before running it in a temporary directory.
+It substitutes local fakes for the Maestro task, ANR detection and dismissal, the retry delay and diagnostic collection.
+Each scenario runs twice, with collection disabled and enabled. Expect 18 PASS lines.
+
+The experiment checks exit codes, action order and the location of the first log.
+The observer records the initial status before collection and gives the fake collector five seconds.
+The timeout case simulates exit code 124. It does not measure elapsed time.
+The script removes its temporary files on exit.
+
+These checks cover the later wrapper only. They do not verify device identity, reproduce the incident or measure diagnostic overhead.
+The Android workflow continues to run the pinned baseline without the observer.
+
 ### Target verification
 
 The research runner checks for a single online `emulator-5554` with the expected transport ID on its dedicated endpoint before starting the task.
