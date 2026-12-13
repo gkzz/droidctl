@@ -192,6 +192,7 @@ The main harness includes readiness samples in this schedule. Extra diagnostics 
 Take a bounded framework snapshot when a PID change is observed. The observation includes `MemTotal`, `MemAvailable`, `MemFree`, `SwapTotal`, and `SwapFree` in KiB, plus `some` and `full` memory pressure stall information (PSI) when available.
 Probe `init.svc.zygote` and `init.svc.servicemanager`. Keep bounded kernel and system log captures private, and report fixed labels for recognized OOM, low-memory-killer, watchdog, and framework markers.
 The trial samples memory and init service state before and after installation. After an install failure, it captures framework diagnostics and then observes recovery for up to 30 seconds.
+The Go runner prints sanitized summaries for routine samples and PID changes. If a private evidence write fails, both Go trial paths report `evidence_save=failed` alongside the available measurements and preserve the original trial outcome.
 An unavailable or invalid probe remains `unavailable`. These measurements can support comparison but do not establish that memory pressure caused a process exit.
 
 Compare 2048 MB and 4096 MB with trial B, 8192 MB data partition, four cores, SwiftShader, the same Android 17 16 KB image, APK, streamed install, and readiness setting.

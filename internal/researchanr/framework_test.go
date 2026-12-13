@@ -87,3 +87,20 @@ func TestCaptureFrameworkRejectsInvalidArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestCaptureFrameworkReportsWriteFailureAndKeepsSummary(t *testing.T) {
+	for _, suffix := range []string{"guest.stdout", "guest.stderr", "service-package.stdout", "logcat-markers.all"} {
+		t.Run(suffix, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "framework-test-"+suffix+".log"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			out, err := CaptureFramework(t.Context(), dir, 1, "test", "restart", func(context.Context, uint64, []string) ProbeResult {
+				return ProbeResult{Status: "ok", Stdout: "PID=42\n", Stderr: "private"}
+			})
+			if err == nil || !strings.Contains(out, "system_server_pid=42") || !strings.Contains(out, "Framework restart test:") || strings.Contains(out, "private") || strings.Contains(out, dir) {
+				t.Fatalf("capture error = %v, summary = %q", err, out)
+			}
+		})
+	}
+}

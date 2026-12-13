@@ -205,14 +205,14 @@ func anrPIDState(old, new string) string {
 
 func (trial *anrUnicodeTrial) framework(ctx context.Context, phase, mode string) string {
 	available := trial.target(ctx)
-	summary, _ := researchanr.CaptureFramework(ctx, trial.evidence, trial.transport, phase, mode, func(ctx context.Context, _ uint64, args []string) researchanr.ProbeResult {
+	summary, err := researchanr.CaptureFramework(ctx, trial.evidence, trial.transport, phase, mode, func(ctx context.Context, _ uint64, args []string) researchanr.ProbeResult {
 		if !available {
 			return researchanr.ProbeResult{Status: "unavailable"}
 		}
 		out, stderr, status := trial.device(ctx, 3*time.Second, 1024*1024, args...)
 		return researchanr.ProbeResult{Status: anrProbeStatus(status), Stdout: out, Stderr: stderr}
 	})
-	trial.report("%s", summary)
+	trial.report("%s", frameworkReport(phase, mode, summary, err))
 	return summary
 }
 

@@ -2,6 +2,7 @@ package researchanr
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -35,7 +36,7 @@ func CaptureFramework(ctx context.Context, evidence string, transport uint64, ph
 	}
 	var output strings.Builder
 	base := filepath.Join(evidence, "framework-"+phase)
-	guest := probeAndSave(ctx, probe, transport, base+"-guest", "printf \"PID=\"; pidof system_server 2>/dev/null || true; printf \"\\nMEMINFO_BEGIN\\n\"; cat /proc/meminfo || true; printf \"\\nMEMINFO_END\\nPSI_BEGIN\\n\"; cat /proc/pressure/memory || true; printf \"\\nPSI_END\\nZYGOTE=\"; getprop init.svc.zygote || true; printf \"\\nSERVICEMANAGER=\"; getprop init.svc.servicemanager || true; printf \"\\n\"")
+	guest, saveErr := probeAndSave(ctx, probe, transport, base+"-guest", "printf \"PID=\"; pidof system_server 2>/dev/null || true; printf \"\\nMEMINFO_BEGIN\\n\"; cat /proc/meminfo || true; printf \"\\nMEMINFO_END\\nPSI_BEGIN\\n\"; cat /proc/pressure/memory || true; printf \"\\nPSI_END\\nZYGOTE=\"; getprop init.svc.zygote || true; printf \"\\nSERVICEMANAGER=\"; getprop init.svc.servicemanager || true; printf \"\\n\"")
 	values := parseGuest(guest.Stdout)
 	if guest.Status != "ok" {
 		values = guestValues{}
@@ -55,13 +56,10 @@ func CaptureFramework(ctx context.Context, evidence string, transport uint64, ph
 		valueOrUnavailable(serviceState(values.servicemanager))); err != nil {
 		return output.String(), err
 	}
-	if mode == "sample" {
-		return output.String(), nil
+	if mode == "restart" {
+		saveErr = errors.Join(saveErr, captureRestart(ctx, &output, probe, transport, base))
 	}
-	if err := captureRestart(ctx, &output, probe, transport, base); err != nil {
-		return output.String(), err
-	}
-	return output.String(), nil
+	return output.String(), saveErr
 }
 
 type guestValues struct {
@@ -129,12 +127,14 @@ func parseGuest(raw string) guestValues {
 }
 
 func captureRestart(ctx context.Context, output *strings.Builder, probe Probe, transport uint64, base string) error {
-	kernel := probeAndSave(ctx, probe, transport, base+"-kernel-dmesg", "dmesg | tail -n 500")
+	kernel, saveErr := probeAndSave(ctx, probe, transport, base+"-kernel-dmesg", "dmesg | tail -n 500")
 	kernelSource := "unavailable"
 	if kernel.Status == "ok" && kernel.Stdout != "" && !permissionDenied(kernel.Stdout+kernel.Stderr) {
 		kernelSource = "dmesg"
 	} else {
-		kernel = probeAndSave(ctx, probe, transport, base+"-kernel-logcat", "logcat -b kernel -d -t 500 -v brief")
+		var fallbackErr error
+		kernel, fallbackErr = probeAndSave(ctx, probe, transport, base+"-kernel-logcat", "logcat -b kernel -d -t 500 -v brief")
+		saveErr = errors.Join(saveErr, fallbackErr)
 		if kernel.Status == "ok" {
 			kernelSource = "kernel_logcat"
 		}
@@ -151,7 +151,8 @@ func captureRestart(ctx context.Context, output *strings.Builder, probe Probe, t
 	}
 	services := make(map[string]string)
 	for _, name := range []string{"activity", "package", "window"} {
-		result := probeAndSave(ctx, probe, transport, base+"-service-"+name, "service check "+name)
+		result, err := probeAndSave(ctx, probe, transport, base+"-service-"+name, "service check "+name)
+		saveErr = errors.Join(saveErr, err)
 		status := "unavailable"
 		if result.Status == "ok" {
 			switch strings.TrimSuffix(result.Stdout, "\n") {
@@ -166,16 +167,15 @@ func captureRestart(ctx context.Context, output *strings.Builder, probe Probe, t
 	combined := strings.Builder{}
 	allLogsAvailable := true
 	for _, buffer := range []string{"system", "crash", "events", "main"} {
-		result := probeAndSave(ctx, probe, transport, base+"-"+buffer+"-markers", "logcat -b "+buffer+" -d -t 500 -v brief")
+		result, err := probeAndSave(ctx, probe, transport, base+"-"+buffer+"-markers", "logcat -b "+buffer+" -d -t 500 -v brief")
+		saveErr = errors.Join(saveErr, err)
 		if result.Status == "ok" {
 			combined.WriteString(result.Stdout)
 		} else {
 			allLogsAvailable = false
 		}
 	}
-	if err := writeEvidence(base+"-logcat-markers.all", combined.String()); err != nil {
-		return err
-	}
+	saveErr = errors.Join(saveErr, writeEvidence(base+"-logcat-markers.all", combined.String()))
 	markers := parseLogMarkers(combined.String())
 	if !allLogsAvailable {
 		markers.lmkd = markUnavailableUnlessPresent(markers.lmkd)
@@ -186,7 +186,7 @@ func captureRestart(ctx context.Context, output *strings.Builder, probe Probe, t
 	_, err := fmt.Fprintf(output, "Framework restart %s: activity=%s package=%s window=%s kernel_log_source=%s kernel_oom=%s system_server_oom_kill=%s lmkd=%s watchdog=%s zygote_death=%s system_server_death=%s\n",
 		strings.TrimPrefix(filepath.Base(base), "framework-"), services["activity"], services["package"], services["window"], kernelSource,
 		kernelOOM, systemServerOOMKill, markers.lmkd, markers.watchdog, markers.zygoteDeath, markers.systemServerDeath)
-	return err
+	return errors.Join(saveErr, err)
 }
 
 type logMarkers struct{ lmkd, watchdog, zygoteDeath, systemServerDeath string }
@@ -216,17 +216,15 @@ func parseLogMarkers(raw string) logMarkers {
 	return markers
 }
 
-func probeAndSave(ctx context.Context, probe Probe, transport uint64, base, command string) ProbeResult {
+func probeAndSave(ctx context.Context, probe Probe, transport uint64, base, command string) (ProbeResult, error) {
 	if ctx.Err() != nil {
-		return ProbeResult{Status: "interrupted"}
+		return ProbeResult{Status: "interrupted"}, nil
 	}
 	result := probe(ctx, transport, []string{"shell", command})
 	if result.Status == "unavailable" && result.Stdout == "" && result.Stderr == "" {
-		return result
+		return result, nil
 	}
-	_ = writeEvidence(base+".stdout", result.Stdout)
-	_ = writeEvidence(base+".stderr", result.Stderr)
-	return result
+	return result, errors.Join(writeEvidence(base+".stdout", result.Stdout), writeEvidence(base+".stderr", result.Stderr))
 }
 
 func writeEvidence(base, contents string) error {

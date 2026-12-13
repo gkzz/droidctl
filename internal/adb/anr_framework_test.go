@@ -278,7 +278,7 @@ func (m *anrFrameworkMonitor) sample(ctx context.Context, kind string, attempt i
 	memoryDone := make(chan struct{})
 	go func() {
 		defer close(memoryDone)
-		m.capture(ctx, phase, "sample")
+		m.capture(ctx, phase, "sample", os.Stdout)
 	}()
 	sample, err := sampleFramework(ctx, m.transport, attempt, encoder)
 	pidObservedAt := "unavailable"
@@ -300,7 +300,7 @@ func (m *anrFrameworkMonitor) sample(ctx context.Context, kind string, attempt i
 			files = append(files, path)
 		}
 		if err == nil {
-			m.capture(ctx, restartPhase, "restart")
+			m.capture(ctx, restartPhase, "restart", os.Stdout)
 		}
 		if path := m.capturePIDContext(restartPhase, "after-diagnostics"); path != "" {
 			files = append(files, path)
@@ -328,18 +328,26 @@ func availablePID(pid string) string {
 	return pid
 }
 
-func (m *anrFrameworkMonitor) capture(ctx context.Context, phase, mode string) {
+func (m *anrFrameworkMonitor) capture(ctx context.Context, phase, mode string, output io.Writer) {
 	if ctx.Err() != nil {
 		return
 	}
-	_, err := researchanr.CaptureFramework(ctx, m.evidence, m.transport, phase, mode,
+	summary, err := researchanr.CaptureFramework(ctx, m.evidence, m.transport, phase, mode,
 		func(ctx context.Context, transport uint64, args []string) researchanr.ProbeResult {
 			result := runFrameworkProbe(ctx, transport, args[1:])
 			return researchanr.ProbeResult{Status: result.Status, Stdout: result.Stdout, Stderr: result.Stderr}
 		})
-	if err != nil {
-		fmt.Printf("Framework diagnostics: phase=%s mode=%s status=unavailable\n", phase, mode)
+	_, _ = fmt.Fprint(output, frameworkReport(phase, mode, summary, err))
+}
+
+func frameworkReport(phase, mode, summary string, err error) string {
+	if err == nil {
+		return summary
 	}
+	if summary == "" {
+		return fmt.Sprintf("Framework diagnostics: phase=%s mode=%s status=unavailable\n", phase, mode)
+	}
+	return summary + fmt.Sprintf("Framework diagnostics: phase=%s mode=%s evidence_save=failed\n", phase, mode)
 }
 
 func runFrameworkProbe(parent context.Context, id uint64, args []string) frameworkProbeEvidence {
@@ -523,5 +531,23 @@ esac
 				t.Fatalf("unexpected extra probe: %+v, %v", extra, err)
 			}
 		})
+	}
+}
+
+func TestFrameworkMonitorReportsSummaryAndSaveFailure(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	if err := os.WriteFile(filepath.Join(dir, "adb"), []byte("#!/bin/sh\necho PID=42\necho private >&2\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "framework-boot-guest.stderr.log"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	m := anrFrameworkMonitor{evidence: dir, transport: 1}
+	var output bytes.Buffer
+	m.capture(t.Context(), "boot", "sample", &output)
+	got := output.String()
+	if !strings.Contains(got, "Framework boot: system_server_pid=42") || !strings.Contains(got, "evidence_save=failed") || strings.Contains(got, dir) || strings.Contains(got, "private") {
+		t.Fatalf("unexpected public summary %q", got)
 	}
 }
