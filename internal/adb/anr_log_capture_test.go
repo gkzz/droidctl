@@ -550,6 +550,12 @@ func TestRecentANRLogTailUsesRollingBytesAndFinishedFile(t *testing.T) {
 	})
 }
 
+func useANRLogADB(t *testing.T, body string) {
+	t.Helper()
+	path := writeADBScript(t, body)
+	t.Setenv("PATH", filepath.Dir(path)+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 func TestANRWatchdogDropBoxResultDistinguishesStatuses(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the ANR research DropBox status requires Linux")
@@ -566,12 +572,9 @@ func TestANRWatchdogDropBoxResultDistinguishesStatuses(t *testing.T) {
 		{name: "too large", stdout: strings.Repeat("x", (1<<20)+1), want: "too_large"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			bin, evidence := t.TempDir(), t.TempDir()
-			script := fmt.Sprintf("#!/bin/sh\nprintf '%%s' %q\nprintf '%%s' %q >&2\nexit %d\n", tc.stdout, tc.stderr, tc.exit)
-			if err := os.WriteFile(filepath.Join(bin, "adb"), []byte(script), 0700); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			evidence := t.TempDir()
+			script := fmt.Sprintf("printf '%%s' %q\nprintf '%%s' %q >&2\nexit %d\n", tc.stdout, tc.stderr, tc.exit)
+			useANRLogADB(t, script)
 			got := recordANRWatchdogDropBoxResult(t.Context(), 17, evidence, "result")
 			if got.status != tc.want {
 				t.Errorf("DropBox result = %+v, want status=%s", got, tc.want)
@@ -590,11 +593,8 @@ func TestANRWatchdogDropBoxResultReportsTimeout(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the ANR research DropBox status requires Linux")
 	}
-	bin, evidence := t.TempDir(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "adb"), []byte("#!/bin/sh\nexec sleep 30\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	evidence := t.TempDir()
+	useANRLogADB(t, "exec sleep 30\n")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
 	result := recordANRWatchdogDropBoxResult(ctx, 17, evidence, "timeout")
@@ -838,10 +838,9 @@ func TestANRLogCaptureStreamsPrivateBoundedLogcat(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the ANR research log capture requires Linux")
 	}
-	bin, evidence := t.TempDir(), t.TempDir()
+	evidence := t.TempDir()
 	calls := filepath.Join(t.TempDir(), "adb-calls")
-	adb := `#!/bin/sh
-printf '%s\n' "$*" >> "$ADB_CALLS"
+	adb := `printf '%s\n' "$*" >> "$ADB_CALLS"
 case "$*" in
   "-t 17 logcat -b main -b system -b crash -b events -v threadtime -v year -v UTC")
     printf '06-02 12:00:00.000  123  456 I Watchdog: diagnostic marker\n'
@@ -855,10 +854,7 @@ case "$*" in
   *) exit 91 ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "adb"), []byte(adb), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	useANRLogADB(t, adb)
 	t.Setenv("ADB_CALLS", calls)
 
 	capture, err := startANRLogCapture(t.Context(), 17, evidence, "boot")
@@ -936,9 +932,8 @@ func TestANRLogCaptureBoundsOutput(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the ANR research log capture requires Linux")
 	}
-	bin, evidence := t.TempDir(), t.TempDir()
-	adb := `#!/bin/sh
-case "$*" in
+	evidence := t.TempDir()
+	adb := `case "$*" in
   "-t 17 logcat -b main -b system -b crash -b events -v threadtime -v year -v UTC")
     printf 'startup-marker\n'
     head -c 8388608 /dev/zero
@@ -950,10 +945,7 @@ case "$*" in
   *) exit 91 ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "adb"), []byte(adb), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	useANRLogADB(t, adb)
 	capture, err := startANRLogCapture(t.Context(), 17, evidence, "bounded")
 	if err != nil {
 		t.Fatal(err)
@@ -992,10 +984,9 @@ func TestANRWatchdogDropBoxCaptureKeepsRawOutputPrivate(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the ANR research DropBox capture requires Linux")
 	}
-	bin, evidence := t.TempDir(), t.TempDir()
+	evidence := t.TempDir()
 	calls := filepath.Join(t.TempDir(), "adb-calls")
-	adb := `#!/bin/sh
-printf '%s\n' "$*" >> "$ADB_CALLS"
+	adb := `printf '%s\n' "$*" >> "$ADB_CALLS"
 case "$*" in
   "-t 17 shell dumpsys dropbox --print system_server_watchdog")
     printf 'system_server_watchdog private thread stack\n'
@@ -1003,10 +994,7 @@ case "$*" in
   *) exit 91 ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "adb"), []byte(adb), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	useANRLogADB(t, adb)
 	t.Setenv("ADB_CALLS", calls)
 
 	path := recordANRWatchdogDropBox(t.Context(), 17, evidence, "boot")
@@ -1046,12 +1034,9 @@ func TestANRWatchdogDropBoxRejectsNoReportAndPermissionDenial(t *testing.T) {
 		{name: "permission denied on stderr", stdout: "DropBoxManagerService\n", stderr: "Permission Denial: PEEK_DROPBOX_DATA\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			bin, evidence := t.TempDir(), t.TempDir()
-			adb := fmt.Sprintf("#!/bin/sh\nprintf '%%s' %q\nprintf '%%s' %q >&2\n", tc.stdout, tc.stderr)
-			if err := os.WriteFile(filepath.Join(bin, "adb"), []byte(adb), 0700); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			evidence := t.TempDir()
+			adb := fmt.Sprintf("printf '%%s' %q\nprintf '%%s' %q >&2\n", tc.stdout, tc.stderr)
+			useANRLogADB(t, adb)
 			path := recordANRWatchdogDropBox(t.Context(), 17, evidence, "report")
 			if (path != "") != tc.wantFile {
 				t.Fatalf("DropBox filename = %q, want evidence=%t", path, tc.wantFile)
@@ -1072,12 +1057,8 @@ func TestANRLogCaptureReportsNaturalExit(t *testing.T) {
 		{name: "failed", script: "printf 'capture failed\\n' >&2; exit 19\n", processLabel: "failed", wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			bin, evidence := t.TempDir(), t.TempDir()
-			adb := "#!/bin/sh\n" + tc.script
-			if err := os.WriteFile(filepath.Join(bin, "adb"), []byte(adb), 0700); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			evidence := t.TempDir()
+			useANRLogADB(t, tc.script)
 			capture, err := startANRLogCapture(t.Context(), 17, evidence, "natural-"+tc.name)
 			if err != nil {
 				t.Fatal(err)
@@ -1102,14 +1083,8 @@ func TestANRWatchdogDropBoxCaptureReturnsUnavailable(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the ANR research DropBox capture requires Linux")
 	}
-	bin, evidence := t.TempDir(), t.TempDir()
-	adb := `#!/bin/sh
-exit 19
-`
-	if err := os.WriteFile(filepath.Join(bin, "adb"), []byte(adb), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	evidence := t.TempDir()
+	useANRLogADB(t, "exit 19\n")
 
 	if path := recordANRWatchdogDropBox(t.Context(), 17, evidence, "boot"); path != "" {
 		t.Fatalf("failed DropBox request should be unavailable, got %q", path)
@@ -1127,9 +1102,8 @@ func TestANRLogCaptureStopDeadline(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the ANR research log capture requires Linux")
 	}
-	bin, evidence := t.TempDir(), t.TempDir()
-	adb := `#!/bin/sh
-case "$*" in
+	evidence := t.TempDir()
+	adb := `case "$*" in
   "-t 17 logcat -b main -b system -b crash -b events -v threadtime -v year -v UTC")
     exec sleep 30
     ;;
@@ -1139,10 +1113,7 @@ case "$*" in
   *) exit 91 ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "adb"), []byte(adb), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	useANRLogADB(t, adb)
 	ctx, cancel := context.WithCancel(t.Context())
 	capture, err := startANRLogCapture(ctx, 17, evidence, "cancelled")
 	if err != nil {
