@@ -29,8 +29,8 @@ func TestADBServerLifetime(t *testing.T) {
 	ctx := researchInterruptContext(t)
 	enableResearchSubreaper(t)
 
-	first := startADBServerLifetimeParent(t, "first")
-	second := startADBServerLifetimeParent(t, "second")
+	first := startADBServerLifetimeParent(t, ctx, "first")
+	second := startADBServerLifetimeParent(t, ctx, "second")
 	checkADBServerLifetimeVersion(t, ctx, first.socket)
 	checkADBServerLifetimeVersion(t, ctx, second.socket)
 	t.Log("two private servers answered host:version")
@@ -79,8 +79,11 @@ type adbLifetimeParent struct {
 	closed bool
 }
 
-func startADBServerLifetimeParent(t *testing.T, name string) *adbLifetimeParent {
+func startADBServerLifetimeParent(t *testing.T, ctx context.Context, name string) *adbLifetimeParent {
 	t.Helper()
+	if err := ctx.Err(); err != nil {
+		t.Fatal(err)
+	}
 	socket := adbTestSocketPath(t)
 	executable, err := os.Executable()
 	if err != nil {
@@ -120,15 +123,33 @@ func startADBServerLifetimeParent(t *testing.T, name string) *adbLifetimeParent 
 		}
 		reported <- pid
 	}()
-	select {
-	case parent.adbPID = <-reported:
-		if parent.adbPID < 1 {
-			t.Fatalf("%s test parent did not report a valid PID", name)
-		}
-	case <-time.After(adbLifetimeTimeout):
-		t.Fatalf("timed out waiting for %s test parent", name)
+	parent.adbPID, err = waitForADBServerPID(ctx, reported)
+	if err != nil {
+		t.Fatalf("%s test parent: %v", name, err)
 	}
 	return parent
+}
+
+func waitForADBServerPID(ctx context.Context, reported <-chan int) (int, error) {
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case pid := <-reported:
+		if pid < 1 {
+			return 0, errors.New("invalid ADB child PID")
+		}
+		return pid, nil
+	case <-time.After(adbLifetimeTimeout):
+		return 0, errors.New("timed out waiting for ADB child PID")
+	}
+}
+
+func TestLifetimePIDCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := waitForADBServerPID(ctx, make(chan int)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiting for PID: %v, want cancellation", err)
+	}
 }
 
 func (p *adbLifetimeParent) stop(t *testing.T, abrupt bool) {

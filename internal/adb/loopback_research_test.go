@@ -31,7 +31,7 @@ func TestADBLoopback(t *testing.T) {
 	default:
 		t.Fatalf("unknown loopback mode %q", mode)
 	}
-	p := startLoopbackProbe(t, mode)
+	p := startLoopbackProbe(t, mode, adbTestSocketPath(t))
 	registration := mode == "emulator-registration"
 	if registration {
 		p.serial = fmt.Sprintf("emulator-%d", p.port()-1)
@@ -110,10 +110,9 @@ func TestADBLoopback(t *testing.T) {
 	}
 }
 
-func startLoopbackProbe(t *testing.T, mode string) loopbackProbe {
+func startLoopbackProbe(t *testing.T, mode, path string) loopbackProbe {
 	t.Helper()
 	interrupt := researchInterruptContext(t)
-	path := adbTestSocketPath(t)
 	cmd := privateResearchADB(t, path)
 	ctx, cancel := context.WithTimeout(interrupt, 8*time.Second)
 	defer cancel()
