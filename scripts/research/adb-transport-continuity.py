@@ -255,7 +255,10 @@ def verify_replacement_peer(path, peer, pinned, fresh_id, pending=None):
         check_no_open(peer)
         try:
             expect_okay(pending)
-        except (EOFError, ConnectionResetError, RequestRejected, TimeoutError) as exc:
+        except TimeoutError:
+            print("Pending client outcome: INCONCLUSIVE (timeout)")
+            raise
+        except (EOFError, ConnectionResetError, RequestRejected) as exc:
             print(f"Pending client outcome: {type(exc).__name__}")
         else:
             raise RuntimeError("Unexpected OKAY for unacknowledged OPEN")
