@@ -288,6 +288,17 @@ The probe watches for more packets for 250 ms at each checkpoint. Later delivery
 Treat delivery as unknown if a control fails, a trace is incomplete or the only evidence is EOF.
 An `OPEN` shows routing. The synthetic peers never execute commands.
 
+The probe stops if the replacement receives a replay before the stale request.
+It also checks the replacement for an `OPEN` when the stale request times out.
+Without peer evidence, the timeout leaves delivery unknown.
+
+Run the regression tests from the repository root with Python 3.10 or later.
+They simulate replay and timeout outcomes without starting ADB.
+
+```sh
+python3 -B -m unittest discover -s scripts/research
+```
+
 ### Conditions for enabling a session
 
 Require a server guarantee that ties the discovered connection to service dispatch.

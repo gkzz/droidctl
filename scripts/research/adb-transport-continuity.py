@@ -243,17 +243,24 @@ def verify_open(path, transport_id, peer, received, marker, label):
             print(f"Client received OKAY for {marker}")
 
 
-def verify_replacement_peer(path, peer, pinned, fresh_id, pending=None):
+def check_no_open(peer):
     received = []
+    observe_peer(peer, received)
+    if received:
+        raise RuntimeError(f"Unexpected replacement OPEN before fresh selection: {received!r}")
+
+
+def verify_replacement_peer(path, peer, pinned, fresh_id, pending=None):
     if pending is not None:
-        observe_peer(peer, received)
+        check_no_open(peer)
         try:
             expect_okay(pending)
         except (EOFError, ConnectionResetError, RequestRejected, TimeoutError) as exc:
             print(f"Pending client outcome: {type(exc).__name__}")
         else:
             raise RuntimeError("Unexpected OKAY for unacknowledged OPEN")
-        observe_peer(peer, received)
+        finally:
+            check_no_open(peer)
 
     try:
         request(pinned, STALE_SERVICE)
@@ -261,11 +268,11 @@ def verify_replacement_peer(path, peer, pinned, fresh_id, pending=None):
         print(f"Old selected socket rejected service: {type(exc).__name__}")
     else:
         raise RuntimeError("The old selected socket accepted a service request")
+    finally:
+        # A client timeout can leave an unacknowledged OPEN queued on the peer.
+        check_no_open(peer)
 
-    observe_peer(peer, received)
-    if received:
-        raise RuntimeError(f"Replacement peer received a request before fresh selection: {received!r}")
-
+    received = []
     expected = []
     if pending is not None:
         delayed = "shell:echo droidctl-delayed-selection"
