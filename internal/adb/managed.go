@@ -234,9 +234,20 @@ func (s *ManagedServer) originalSocket() bool {
 }
 
 func sendADBRequest(conn net.Conn, request string) error {
-	if _, err := fmt.Fprintf(conn, "%04x%s", len(request), request); err != nil {
+	if err := writeADBRequest(conn, request); err != nil {
 		return err
 	}
+	return readADBStatus(conn)
+}
+
+func writeADBRequest(conn net.Conn, request string) error {
+	_, err := fmt.Fprintf(conn, "%04x%s", len(request), request)
+	return err
+}
+
+var errADBRejected = errors.New("ADB server rejected request")
+
+func readADBStatus(conn net.Conn) error {
 	var status [4]byte
 	if _, err := io.ReadFull(conn, status[:]); err != nil {
 		return err
@@ -249,7 +260,7 @@ func sendADBRequest(conn net.Conn, request string) error {
 		if err != nil {
 			return err
 		}
-		return fmt.Errorf("ADB server rejected request: %s", message)
+		return fmt.Errorf("%w: %s", errADBRejected, message)
 	default:
 		return errors.New("invalid ADB response status")
 	}

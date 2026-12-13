@@ -1,0 +1,285 @@
+package adb
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gkzz/droidctl/internal/researchemulator"
+)
+
+type loopbackProbe struct {
+	ctx            context.Context
+	socket, serial string
+	listener       *net.TCPListener
+}
+
+func TestADBLoopback(t *testing.T) {
+	mode := os.Getenv("DROIDCTL_ADB_LOOPBACK")
+	switch mode {
+	case "":
+		t.Skip("requires an isolated host and an explicit loopback mode")
+	case "tcp", "dispatch", "emulator-registration":
+	default:
+		t.Fatalf("unknown loopback mode %q", mode)
+	}
+	p := startLoopbackProbe(t, mode)
+	registration := mode == "emulator-registration"
+	if registration {
+		p.serial = fmt.Sprintf("emulator-%d", p.port()-1)
+	}
+	first := p.connect(t, registration)
+	before := p.waitDevice(t, true)
+	p.metadata(t, before)
+	var tracker net.Conn
+	if !registration {
+		tracker = privateResearchSocket(t, p.ctx, p.socket)
+		if err := sendADBRequest(tracker, "host:track-devices-l"); err != nil {
+			t.Fatal(err)
+		}
+		device, present := p.device(t, researchFrame(t, tracker))
+		if !present || device.State != "device" || device.TransportID == nil || *device.TransportID != before {
+			t.Fatal("unexpected initial tracker state")
+		}
+	}
+	pinned := p.selectID(t, before)
+	var pending net.Conn
+	if mode == "dispatch" {
+		p.control(t, first, before, "Original", "shell:echo droidctl-control")
+		if err := checkNoOpen(first); err != nil {
+			t.Fatal(err)
+		}
+		pending = p.selectID(t, before)
+		const marker = "shell:echo droidctl-pending"
+		if err := writeADBRequest(pending, marker); err != nil {
+			t.Fatal(err)
+		}
+		// Disconnect only after observing OPEN. Never acknowledge the pending stream.
+		expectPeerOpen(t, first, "Original", marker)
+		if err := checkNoOpen(first); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var second net.Conn
+	if registration {
+		p.waitDevice(t, false)
+		second = p.connect(t, true)
+	} else {
+		second = p.accept(t)
+	}
+	after := p.waitDevice(t, true)
+	t.Logf("Transport IDs before and after reconnect: %d, %d", before, after)
+	if registration {
+		if before == after {
+			t.Fatal("registration reused the original ID")
+		}
+		conn := privateResearchSocket(t, p.ctx, p.socket)
+		if err := sendADBRequest(conn, fmt.Sprintf("host:transport-id:%d", before)); !errors.Is(err, errADBRejected) {
+			t.Fatalf("expected rejection of original ID, got %v", err)
+		}
+		t.Log("Fresh smart socket rejected the original transport ID")
+	} else if before != after {
+		t.Fatal("TCP reconnect changed the transport ID")
+	}
+
+	err := verifyReplacement(t, second, pending, pinned, func(marker string) {
+		id := after
+		if marker == delayedSelection {
+			id = before
+		} else if pending != nil {
+			id = p.waitDevice(t, true)
+		}
+		p.control(t, second, id, "Replacement", marker)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tracker != nil {
+		p.checkTracker(t, tracker)
+	}
+}
+
+func startLoopbackProbe(t *testing.T, mode string) loopbackProbe {
+	t.Helper()
+	interrupt := researchInterruptContext(t)
+	path := adbTestSocketPath(t)
+	cmd := privateResearchADB(t, path)
+	ctx, cancel := context.WithTimeout(interrupt, 8*time.Second)
+	defer cancel()
+	version, err := exec.CommandContext(ctx, cmd.Path, "version").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("mode=%s host=%s/%s adb=%s", mode, runtime.GOOS, runtime.GOARCH, cmd.Path)
+	for line := range strings.Lines(string(version)) {
+		if strings.HasPrefix(line, "Version ") {
+			t.Log(strings.TrimSpace(line))
+		}
+	}
+	listener, err := researchemulator.ListenADB(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeOnResearchInterrupt(t, interrupt, listener)
+	p := loopbackProbe{ctx: interrupt, socket: path, serial: listener.Addr().String(), listener: listener}
+	startResearchProcess(t, cmd)
+	t.Logf("ADB server protocol: %s", privateResearchQuery(t, p.ctx, path, "host:version"))
+	if privateResearchQuery(t, p.ctx, path, "host:devices-l") != "" {
+		t.Fatal("expected empty private server")
+	}
+	return p
+}
+
+func (p loopbackProbe) port() int { return p.listener.Addr().(*net.TCPAddr).Port }
+
+func (p loopbackProbe) connect(t *testing.T, registration bool) net.Conn {
+	t.Helper()
+	conn := privateResearchSocket(t, p.ctx, p.socket)
+	defer func() { _ = conn.Close() }()
+	if registration {
+		if err := writeADBRequest(conn, fmt.Sprintf("host:emulator:%d", p.port())); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := conn.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+			t.Fatalf("unexpected registration response: n=%d err=%v", n, err)
+		}
+		return p.accept(t)
+	}
+	if err := sendADBRequest(conn, "host:connect:"+p.serial); err != nil {
+		t.Fatal(err)
+	}
+	peer := p.accept(t)
+	if !strings.HasPrefix(researchFrame(t, conn), "connected") {
+		t.Fatal("ADB did not connect")
+	}
+	return peer
+}
+
+func (p loopbackProbe) accept(t *testing.T) net.Conn {
+	t.Helper()
+	if err := p.listener.SetDeadline(time.Now().Add(8 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := p.listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeOnResearchInterrupt(t, p.ctx, conn)
+	setResearchDeadline(t, conn)
+	command, _, _, err := readPeerPacket(conn)
+	if err != nil || command != "CNXN" {
+		t.Fatalf("expected CNXN, got %q, %v", command, err)
+	}
+	const banner = "device::ro.product.name=synthetic;ro.product.device=synthetic;"
+	if err := writePeerPacket(conn, "CNXN", 0x01000001, 4096, banner); err != nil {
+		t.Fatal(err)
+	}
+	return conn
+}
+
+func (p loopbackProbe) device(t *testing.T, rows string) (Device, bool) {
+	t.Helper()
+	device, present, err := decodeSingleResearchDevice(rows, p.serial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return device, present
+}
+
+func (p loopbackProbe) waitDevice(t *testing.T, online bool) uint64 {
+	t.Helper()
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		device, present := p.device(t, privateResearchQuery(t, p.ctx, p.socket, "host:devices-l"))
+		if !online && !present {
+			return 0
+		}
+		if online && present && device.State == "device" && device.TransportID != nil {
+			return *device.TransportID
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for online=%t", online)
+	return 0
+}
+
+func (p loopbackProbe) metadata(t *testing.T, id uint64) {
+	t.Helper()
+	for _, service := range []string{fmt.Sprintf("host-transport-id:%d:get-devpath", id), "host:transport-local"} {
+		conn := privateResearchSocket(t, p.ctx, p.socket)
+		err := sendADBRequest(conn, service)
+		switch {
+		case errors.Is(err, errADBRejected):
+			t.Logf("%s rejected", service)
+		case err != nil:
+			t.Fatal(err)
+		case service == "host:transport-local":
+			t.Log("Local transport selector accepted the sole transport")
+		default:
+			t.Logf("Transport devpath: %q", researchFrame(t, conn))
+		}
+		_ = conn.Close()
+	}
+}
+
+func (p loopbackProbe) selectID(t *testing.T, id uint64) net.Conn {
+	t.Helper()
+	conn := privateResearchSocket(t, p.ctx, p.socket)
+	if err := sendADBRequest(conn, fmt.Sprintf("host:transport-id:%d", id)); err != nil {
+		t.Fatal(err)
+	}
+	return conn
+}
+
+func (p loopbackProbe) control(t *testing.T, peer net.Conn, id uint64, label, marker string) {
+	t.Helper()
+	conn := p.selectID(t, id)
+	defer func() { _ = conn.Close() }()
+	if err := writeADBRequest(conn, marker); err != nil {
+		t.Fatal(err)
+	}
+	remote := expectPeerOpen(t, peer, label, marker)
+	if err := writePeerPacket(peer, "OKAY", 1, remote, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := readADBStatus(conn); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("Client received OKAY for %s", marker)
+}
+
+func (p loopbackProbe) checkTracker(t *testing.T, tracker net.Conn) {
+	t.Helper()
+	setResearchDeadline(t, tracker)
+	var states []string
+	for range 10 {
+		device, present := p.device(t, researchFrame(t, tracker))
+		if present && device.State == "device" {
+			if len(states) == 0 {
+				t.Fatal("missing disconnect snapshot")
+			}
+			t.Logf("Tracker snapshots read after the service request: %s, online", strings.Join(states, ", "))
+			return
+		}
+		state := "empty"
+		if present {
+			state = "non-online"
+		}
+		states = append(states, state)
+	}
+	t.Fatalf("no reconnect snapshot after %v", states)
+}

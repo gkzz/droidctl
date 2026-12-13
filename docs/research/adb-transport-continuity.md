@@ -26,32 +26,35 @@ Each probe started its own foreground ADB server with an inherited Unix listener
 ### Reproduce the TCP probe
 
 Use a Linux test environment without attached Android devices or running emulators.
-Install Python 3 and put the Platform-Tools version under test on `PATH`.
-From the repository root, run the [loopback probe](../../scripts/research/adb-transport-continuity.py).
+Follow the [Go setup instructions](../development.md#setup) and put the Platform-Tools version under test on `PATH`.
+From the repository root, run the [loopback probe](../../internal/adb/loopback_research_test.go).
 
 ```sh
 adb version
-python3 scripts/research/adb-transport-continuity.py
+DROIDCTL_ADB_LOOPBACK=tcp go test -v -count=1 ./internal/adb -run '^TestADBLoopback$'
 ```
 
 The probe uses a temporary home and a private inherited Unix listener. It sets `ADB_LOCAL_TRANSPORT_MAX_PORT=0` and clears `ADB_MDNS_AUTO_CONNECT`.
 It reads the `host:connect` status, completes the peer's `CNXN` handshake, and then reads the response body.
 The peer acknowledges synthetic service requests without executing them.
 The probe prints the ADB executable, Platform-Tools build, host OS and architecture, and probe mode.
-On failure it prints the last 8 KiB of the private server log.
-On completion or an exception, the probe terminates and reaps its own ADB child. It kills that child if termination exceeds the timeout.
+On failure the shared process helper reports error labels and the size of the captured log tail.
+During test cleanup, the probe terminates and reaps its own ADB child. It kills that child if termination exceeds the timeout.
 
-Representative output from Platform-Tools 37.0.1 build `15733141` on WSL2:
+Both the loopback and server lifetime probes handle SIGINT, SIGTERM and SIGHUP.
+They interrupt socket waits and fail the test so cleanup can stop the owned servers.
+The [Linux interruption test](../../internal/adb/interrupt_linux_test.go) sends SIGINT while a fake server withholds its version response.
+It checks that the probe reaps the server and removes the Unix socket.
+
+Selected Go test messages from Platform-Tools 37.0.1 build `15733141` on Linux x86-64:
 
 ```text
 ADB server protocol: 0029
 Transport IDs before and after reconnect: 1, 1
-Old selected socket rejected service: EOFError
-Replacement peer received OPEN: b'shell:echo droidctl-fresh'
-Replacement peer received only the fresh OPEN in the observation window
-Fresh selection reached the second TCP connection before tracker read
+stale client outcome: EOF
+Replacement peer received OPEN: "shell:echo droidctl-fresh"
+Client received OKAY for shell:echo droidctl-fresh
 Tracker snapshots read after the service request: non-online, non-online, online
-Owned ADB server stopped and reaped
 ```
 
 This experiment shows a change of TCP connection to a synthetic peer. Physical device identity was outside the experiment.
@@ -63,7 +66,7 @@ It checks that managed discovery preserves those states and that a fresh transpo
 In the same isolated Linux environment, run the loopback probe in emulator registration mode.
 
 ```sh
-python3 scripts/research/adb-transport-continuity.py --emulator-registration
+DROIDCTL_ADB_LOOPBACK=emulator-registration go test -v -count=1 ./internal/adb -run '^TestADBLoopback$'
 ```
 
 The probe sends `host:emulator:<port>` to its private ADB server.
@@ -75,16 +78,15 @@ The replacement peer records incoming `OPEN` packets and expects the fresh marke
 The observation includes a 250 ms window before the fresh request and another 250 ms window after the fresh socket closes.
 The result describes packets received within those windows. Transport continuity outside those windows remains unverified.
 
-Representative output from three runs with Platform-Tools 37.0.1 build `15733141` on WSL2:
+Selected Go test messages from Platform-Tools 37.0.1 build `15733141` on Linux x86-64:
 
 ```text
 ADB server protocol: 0029
-Emulator-labeled transport IDs before and after registration: 1, 2
+Transport IDs before and after reconnect: 1, 2
 Fresh smart socket rejected the original transport ID
-Old selected socket rejected service: EOFError
-Replacement peer received OPEN: b'shell:echo droidctl-fresh'
-Replacement peer received only the fresh OPEN in the observation window
-Owned ADB server stopped and reaped
+stale client outcome: EOF
+Replacement peer received OPEN: "shell:echo droidctl-fresh"
+Client received OKAY for shell:echo droidctl-fresh
 ```
 
 The same server assigned a new transport ID and kept the synthetic peer's `emulator-` serial.
@@ -93,25 +95,25 @@ The probe covers explicit registration after the old row disappears. Automatic r
 
 ### Reproduce the server lifetime probe
 
-Use the same isolated Linux test environment with Python 3.11 or later.
-From the repository root, run the [server lifetime probe](../../scripts/research/adb-server-lifetime.py).
+Use the same isolated Linux test environment.
+From the repository root, run the [server lifetime probe](../../internal/adb/lifetime_research_linux_test.go).
 
 ```sh
 adb version
-python3 scripts/research/adb-server-lifetime.py
+DROIDCTL_ADB_LIFETIME=1 go test -v -count=1 ./internal/adb -run '^TestADBServerLifetime$'
 ```
 
 The probe starts two private foreground ADB servers, each under its own test parent.
 Each ADB child runs in a separate process group. The probe sends SIGKILL to the second test parent and probes its child over the original Unix socket.
 The supervisor uses Linux child subreaping to adopt, stop, and reap the orphan. The first test parent stops and reaps its own child.
 
-Representative output from Platform-Tools 37.0.1 build `15733141` on WSL2:
+Selected Go test messages from Platform-Tools 37.0.1 build `15733141` on Linux x86-64:
 
 ```text
-Two private servers answered host:version
-Second server still answered after its parent received SIGKILL
-First server still answered after stopping the second server
-Owned ADB servers stopped and reaped
+two private servers answered host:version
+second server still answered after its parent received SIGKILL
+first server still answered after stopping the second server
+owned ADB servers stopped and reaped
 ```
 
 ### Emulator observation
@@ -262,7 +264,7 @@ Keep that last test as evidence of the limit of a point-in-time check.
 Use the [TCP probe setup](#reproduce-the-tcp-probe) and run the following command from the repository root.
 
 ```sh
-python3 scripts/research/adb-transport-continuity.py --dispatch
+DROIDCTL_ADB_LOOPBACK=dispatch go test -v -count=1 ./internal/adb -run '^TestADBLoopback$'
 ```
 
 The probe uses separate smart sockets and distinct markers across one TCP reconnect.
@@ -293,12 +295,13 @@ If the pending request times out, the probe reports an inconclusive client outco
 A timeout on either request fails the probe even when the probe observes no `OPEN` on the replacement.
 If the peer received an unexpected `OPEN`, the probe reports its marker.
 
-The Test workflow runs the Python regression tests on pull requests. The ADB experiments remain manual.
-Run the regression tests from the repository root with Python 3.10 or later.
+The Test workflow runs the [dispatch regression tests](../../internal/adb/dispatch_test.go) with the Go suite. The ADB experiments remain manual.
+Run the regression tests from the repository root.
 They simulate replay and timeout outcomes without starting ADB.
+The fake queues a replay during the pending read so an early peer check cannot detect it.
 
 ```sh
-python3 -B -m unittest discover -s scripts/research
+go test ./internal/adb -run '^TestDispatch'
 ```
 
 ### Conditions for enabling a session

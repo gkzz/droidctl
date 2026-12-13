@@ -265,6 +265,10 @@ func parseResearchDevice(t *testing.T, rows string) (Device, bool) {
 }
 
 func decodeResearchDevice(rows string) (Device, bool, error) {
+	return decodeSingleResearchDevice(rows, researchSerial)
+}
+
+func decodeSingleResearchDevice(rows, serial string) (Device, bool, error) {
 	devices, err := parseDevices("List of devices attached\n" + rows)
 	if err != nil {
 		return Device{}, false, err
@@ -272,7 +276,7 @@ func decodeResearchDevice(rows string) (Device, bool, error) {
 	if len(devices) == 0 {
 		return Device{}, false, nil
 	}
-	if len(devices) != 1 || devices[0].Serial != researchSerial {
+	if len(devices) != 1 || devices[0].Serial != serial {
 		return Device{}, false, errors.New("unexpected device list on the research server")
 	}
 	return devices[0], true, nil
