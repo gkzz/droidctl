@@ -18,11 +18,12 @@ Neither that tree nor the [PR #75 merge](https://github.com/gkzz/maestro-playgro
 ### Comparison settings
 
 The workflow defaults to trial B and 4096 MB of RAM.
-For the baseline, select trial E and set `memory_mb=default` to let the emulator choose its RAM.
+For the baseline, select trial E and set `memory_mb=default` to omit the emulator's `-memory` argument.
 [Trial E](../../internal/adb/anr_research_test.go) wipes the disposable virtual device on startup.
 
 From the droidctl repository root, use an authenticated GitHub CLI with permission to run Actions.
-This command starts one trial on the current `main` revision and prints the run URL.
+This command starts one trial on the current `main` revision.
+[GitHub CLI v2.87.0](https://github.com/cli/cli/releases/tag/v2.87.0) and later [print the run URL when available](https://cli.github.com/manual/gh_workflow_run).
 
 ```sh
 gh workflow run pixel-launcher-anr.yml --ref main \
@@ -32,17 +33,30 @@ gh workflow run pixel-launcher-anr.yml --ref main \
   -f boot_animation=false -f reboot_after_boot=false -f observe_framework=false
 ```
 
+If the CLI prints no URL, check recent runs before starting another trial.
+Match the dispatch time and commit to identify the run.
+
+```sh
+gh run list --workflow pixel-launcher-anr.yml --branch main \
+  --event workflow_dispatch --json createdAt,headSha,url,attempt
+```
+
 ### Record a trial
 
-Record the run URL and the resolved droidctl commit because `main` can change between trials.
+Record the run URL, attempt number and resolved droidctl commit.
+Reruns share a run ID, so use the attempt number to distinguish their results.
 Keep reboot trials separate and note any changes to the inputs.
 
 | Source | Values to record |
 | --- | --- |
 | Setup logs | Image package and revision, Emulator and Platform-Tools versions, Pixel 9 profile, userdata size and APK SHA-256 |
+| Host capacity before boot | Runner image name and version, available host memory in KiB |
 | Guest configuration | Build ID, page size in bytes, display size, density, product locale and persistent locale |
 | Job summary | Trial status, metadata completeness, APK install status, framework readiness, Maestro exit code and `maestro_first_attempt_ms` |
 | Evidence availability | Screenshot, UI hierarchy, logcat and Maestro-generated artifacts |
+
+Record effective guest RAM separately. Use `unknown` if no guest measurement is available.
+Neither `memory_mb=default` nor available host memory establishes how much RAM the guest received.
 
 The flow requests English and checks Maestro 2.12.1.
 Record the effective locale as unknown if only the product default and requested language are available.
