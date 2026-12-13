@@ -196,3 +196,32 @@ func TestObservationDeadlineBeforeStart(t *testing.T) {
 		t.Fatalf("unexpected observation: %s (%d)", control.observationResult, control.observationStatus)
 	}
 }
+
+func TestStartEmulatorUsesIsolatedADBServer(t *testing.T) {
+	t.Setenv("ADB_SERVER_SOCKET", "tcp:localhost:5037")
+	t.Setenv("ANDROID_ADB_SERVER_PORT", "5037")
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "emulator")
+	if err := os.WriteFile(fake, []byte(`#!/bin/sh
+printf '%s %s' "$ADB_SERVER_SOCKET" "$ANDROID_ADB_SERVER_PORT"
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	run := trial{cfg: config{evidence: dir}, emulatorPath: fake}
+	if err := run.startEmulator(); err != nil {
+		t.Fatal(err)
+	}
+	<-run.emulator.done
+	for _, file := range []*os.File{run.emulator.stdout, run.emulator.stderr} {
+		if err := file.Close(); err != nil {
+			t.Error(err)
+		}
+	}
+	got, err := os.ReadFile(run.emulator.stdout.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "tcp:127.0.0.1:"+adbPort+" "+adbPort {
+		t.Fatalf("emulator received ADB socket and port %q", got)
+	}
+}

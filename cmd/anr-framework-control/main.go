@@ -336,7 +336,7 @@ func (t *trial) startEmulator() error {
 		args = append(args, "-delay-adb")
 	}
 	args = append(args, "-accel", "on", "-gpu", "swiftshader", "-cores", "4", "-memory", "4096")
-	process, err := t.startOwned("framework-control-emulator", t.emulatorPath, args, os.Environ(), maxCaptureBytes)
+	process, err := t.startOwned("framework-control-emulator", t.emulatorPath, args, isolatedADBEnv(os.Environ()), maxCaptureBytes)
 	if err != nil {
 		return err
 	}
