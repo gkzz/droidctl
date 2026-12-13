@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -113,14 +114,27 @@ func TestDispatchReplacement(t *testing.T) {
 
 // A truncated packet cannot count as a quiet observation window.
 func TestDispatchIncompletePacket(t *testing.T) {
-	for _, n := range []int{1, 24, 25} {
-		var packet bytes.Buffer
-		if err := writePeerPacket(&packet, "OPEN", 1, 0, "marker"); err != nil {
-			t.Fatal(err)
-		}
-		peer := &dispatchSocket{reply: bytes.NewReader(packet.Bytes()[:n])}
-		if err := checkNoOpen(peer); err == nil {
-			t.Fatalf("accepted incomplete packet of %d bytes", n)
-		}
+	var packet bytes.Buffer
+	if err := writePeerPacket(&packet, "OPEN", 1, 0, "marker"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		end  error
+	}{
+		{"EOF", io.EOF}, {"timeout", os.ErrDeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, n := range []int{1, 24, 25} {
+				peer := &dispatchSocket{reply: io.MultiReader(bytes.NewReader(packet.Bytes()[:n]), iotest.ErrReader(tc.end))}
+				err := checkNoOpen(peer)
+				if err == nil {
+					t.Fatalf("accepted incomplete packet of %d bytes", n)
+				}
+				if tc.end == os.ErrDeadlineExceeded && !errors.Is(err, tc.end) {
+					t.Fatalf("%d bytes: lost timeout: %v", n, err)
+				}
+			}
+		})
 	}
 }
