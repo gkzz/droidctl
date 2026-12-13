@@ -432,6 +432,10 @@ func writeANRTrialSummary(evidence, result string, metadata anrMetadataResult, f
 	if exitStatus != "unavailable" && exitStatus != "0" {
 		markers := fmt.Sprintf("maestro_failure=%s pixel_launcher_anr=%s", maestroFailure(evidence), launcherANRMarker(evidence))
 		fmt.Println(markers)
+		shot, marker := failedStepEvidence(evidence)
+		step := fmt.Sprintf("step_screenshot=%s step_pixel_launcher_anr=%s", shot, marker)
+		fmt.Println(step)
+		summary += "- Maestro failed step: `" + step + "`\n"
 		summary += "- Post-flow evidence: `" + markers + "`\n"
 	}
 	summary += fmt.Sprintf("- Framework readiness: `%s`\n", framework)
@@ -450,7 +454,11 @@ func writeANRTrialSummary(evidence, result string, metadata anrMetadataResult, f
 		summary += fmt.Sprintf("- %s: %s\n", artifact.label, status)
 	}
 	maestroStatus := "unavailable"
-	entries, _ := os.ReadDir(filepath.Join(evidence, "maestro-artifacts"))
+	artifacts := filepath.Join(evidence, "maestro-artifacts")
+	if info, err := os.Lstat(filepath.Join(artifacts, "android/commands.json")); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+		maestroStatus = "collected"
+	}
+	entries, _ := os.ReadDir(artifacts)
 	for _, entry := range entries {
 		switch entry.Name() {
 		case "android-unicode-field-en-baseline.png", "android-unicode-field-en-baseline-state.txt":

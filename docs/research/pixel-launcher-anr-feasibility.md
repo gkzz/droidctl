@@ -113,6 +113,11 @@ It bounds Maestro and each ADB capture, preserves the first Maestro exit code, a
 Host tests exercise transport replacement, incomplete storage and UI evidence, Watchdog markers, and preservation of a failed Maestro exit code.
 The GitHub Step Summary includes metadata completeness, APK installation status, the Maestro exit code, and evidence availability.
 After a failed flow, `maestro_failure` classifies the log and `pixel_launcher_anr` reports whether the post-flow hierarchy matches the historical title and control IDs.
+The trial also checks [Maestro 2.12.1 step artifacts](https://github.com/mobile-dev-inc/Maestro/blob/67d8a677029261fa424a45a10d08eacd6aa0deed/maestro-orchestra/src/main/kotlin/maestro/orchestra/debug/ArtifactsGenerator.kt).
+For a single failed command in `android/commands.json`, the trial adds one to its sequence number to locate the matching step.
+It reports `step_screenshot` for a nonempty PNG file and `step_pixel_launcher_anr` for the JSON hierarchy separately.
+Maestro captures them in sequence. File presence alone cannot confirm screenshot contents.
+The JSON check uses the English title and both Android control IDs. Missing or ambiguous step evidence yields `unknown`.
 A candidate requires visual review. A missing match cannot rule out an earlier dialog.
 GitHub-hosted runner storage is temporary. Raw captures and Maestro debug artifacts disappear when the job ends.
 If ANR appears only in CI, its details cannot be recovered from that run. Use the local procedure below to save raw evidence.
