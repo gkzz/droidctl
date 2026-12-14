@@ -157,6 +157,10 @@ func startLoopbackProbe(t *testing.T, mode, path string) loopbackProbe {
 	cmd := privateResearchADB(t, path)
 	ctx, cancel := context.WithTimeout(interrupt, 8*time.Second)
 	defer cancel()
+	// exec.Command resolves adb on PATH when constructing the server command.
+	if cmd.Err != nil {
+		t.Fatal(cmd.Err)
+	}
 	binary, err := os.ReadFile(cmd.Path)
 	if err != nil {
 		t.Fatal(err)

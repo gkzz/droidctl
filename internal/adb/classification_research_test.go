@@ -94,6 +94,12 @@ func observeRegistration(t *testing.T, peers []loopbackProbe, connections []net.
 			path := privateResearchQuery(t, p.ctx, p.socket, fmt.Sprintf("host-transport-id:%d:get-devpath", id))
 			local := p.tport(t, "local")
 			t.Logf("peer=%d selected=%d devpath=%q local=%d localMatch=%t", i, id, path, local, id == local)
+			if len(peers) == 1 && local != id {
+				t.Errorf("local selector returned %d, want selected ID %d", local, id)
+			}
+			if len(peers) > 1 && local != 0 {
+				t.Errorf("local selector accepted ID %d with %d rows, want rejection", local, len(peers))
+			}
 			for _, conn := range connections {
 				if err := checkNoOpen(conn); err != nil {
 					t.Fatal(err)
@@ -119,6 +125,9 @@ func (p loopbackProbe) tport(t *testing.T, selector string) uint64 {
 	var id uint64
 	if err := binary.Read(c, binary.NativeEndian, &id); err != nil {
 		t.Fatal(err)
+	}
+	if id == 0 {
+		t.Fatal("selector succeeded with invalid transport ID zero")
 	}
 	return id
 }
