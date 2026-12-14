@@ -122,6 +122,42 @@ The TCP and emulator runs returned the same `unknown` device path and accepted t
 These results leave the registration path of a discovered device uncertain.
 Real emulator rediscovery and coexistence with a running ADB server still need verification.
 
+### Repeat emulator reconnects and interrupt a pending request
+
+Use the [isolated Linux setup](#reproduce-the-tcp-probe) with each Platform-Tools build on PATH in turn.
+Run these commands from the repository root. Each of the first two commands starts a new private server for each trial.
+The last command keeps one server and listener across four reconnects.
+
+```sh
+adb version
+DROIDCTL_ADB_LOOPBACK=emulator-reconnect go test -v -count=20 ./internal/adb -run '^TestADBLoopback$'
+DROIDCTL_ADB_LOOPBACK=emulator-dispatch go test -v -count=20 ./internal/adb -run '^TestADBLoopback$'
+DROIDCTL_ADB_LOOPBACK=emulator-reconnect go test -v -count=1 ./internal/adb -run '^TestADBLoopbackSeries$'
+```
+
+In `emulator-dispatch`, the original peer receives the pending `OPEN` and withholds its reply.
+After a 250 ms check for duplicate packets, the peer disconnects. ADB reconnects without a second registration request.
+The [TCP dispatch probe](#disconnect-during-dispatch) expects a delayed selection of the original ID to succeed.
+Both automatic emulator modes require a different ID and rejection of the original ID on a new socket.
+
+The probe fails on an unexpected `OPEN`, a successful pending or stale request, or a missing fresh response.
+A timeout or incomplete packet also fails the probe. Each fresh control must reach the replacement once and return `OKAY`.
+
+| Platform-Tools on Linux x86-64 (WSL2) | Independent reconnects | Independent disconnects during dispatch | IDs in one server |
+| --- | --- | --- | --- |
+| 37.0.1-15733141 | 20/20 passed | 20/20 passed | 1 → 2 → 3 → 4 → 5 |
+| 37.0.3-16887417 | 20/20 passed | 20/20 passed | 1 → 2 → 3 → 4 → 5 |
+
+Both builds reported server protocol `0029`. Each independent trial changed the ID from 1 to 2.
+ADB rejected all 40 pending requests with `closed` after the original peer received their `OPEN` packets.
+In the dispatch trials, the stale socket returned EOF 9 times on 37.0.1 and 12 times on 37.0.3. The other stale writes failed with a broken pipe.
+In each series, ADB rejected all earlier IDs after every reconnect, for ten rejected selections per build.
+The series used a distinct fresh marker per round and tested the previous socket without a pending request.
+
+The replacement peers received only the fresh controls during observation.
+Each packet check covers 250 ms. Later delivery remains unknown.
+The synthetic peers acknowledge controls without executing commands. EOF or a broken pipe cannot rule out device-side execution or justify retrying an ANR dismissal.
+
 ### Reproduce the server lifetime probe
 
 Use the same isolated Linux test environment.
