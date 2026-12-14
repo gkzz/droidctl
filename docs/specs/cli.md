@@ -1,6 +1,11 @@
 # CLI
 
-Status: Internal device selection and error rendering are implemented for parsed flags. Public commands remain proposed for v0.1.0.
+Status: Internal device selection and error rendering are implemented for parsed flags. The CLI implements `device list`. Other commands remain proposed for v0.1.0.
+
+Run `droidctl device list --help` to see the available options. Options can precede `device list` or follow it.
+Both `-output json` and `--output=json` request JSON, including on argument errors.
+Text output prints one row per device in ADB order, with a tab between the serial and state.
+An empty list produces no text and an empty `devices` array in JSON. Listing does not select a target or establish transport continuity.
 
 The CLI can check parsed selection flags and render argument errors before starting ADB.
 The selection helper accepts a discovery source and returns a selected row or renders an error.
@@ -39,7 +44,7 @@ A command deadline or explicit cancellation takes precedence over an ordinary fa
 
 ## Output
 
-Default to text. A recognized `--output json` request gets one JSON object on stdout followed by a newline, including on argument, selection, timeout, and execution errors. Explicit help uses plain text. If the output option itself is invalid or stdout cannot be written, report the failure on stderr. A stdout write failure returns 3 unless a command deadline or cancellation already determined the exit code.
+Default to text. A recognized `--output json` request gets one JSON object on stdout followed by a newline, including on argument, selection, timeout, and execution errors. Explicit help uses plain text. If the output option itself is invalid or stdout cannot be written, report the failure on stderr. A stdout write failure, including a broken Unix pipe, returns 3 unless a command deadline or cancellation already determined the exit code.
 
 Every JSON object includes integer `schema_version` (1) and string `status`. Report `serial` once selected. Omit unavailable observations and paths, including `anr` for an indeterminate observation.
 

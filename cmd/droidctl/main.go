@@ -1,18 +1,19 @@
 package main
 
 import (
-	"fmt"
-	"io"
+	"context"
 	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/gkzz/droidctl/internal/cli"
 )
 
-func printUsage(w io.Writer) error {
-	_, err := fmt.Fprintln(w, "Usage: droidctl")
-	return err
-}
-
 func main() {
-	if err := printUsage(os.Stdout); err != nil {
-		os.Exit(1)
-	}
+	// Let stdout writes return EPIPE so the CLI can report exit code 3.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	code := cli.Run(ctx, os.Args[1:], nil, os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
 }

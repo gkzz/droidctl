@@ -69,23 +69,9 @@ func SelectDevice(ctx context.Context, discovery deviceDiscovery, opts Selection
 }
 
 func discoverSelection(ctx context.Context, discovery deviceDiscovery, target device.SelectionOptions) (*adb.Device, *failure) {
-	if failure := interruption(ctx); failure != nil {
-		return nil, failure
-	}
-
-	rows, err := discovery.ListDevices(ctx)
-	if failure := interruption(ctx); failure != nil {
-		return nil, failure
-	}
-	if err != nil {
-		message := err.Error()
-		var listErr *adb.ListError
-		if errors.As(err, &listErr) {
-			if diagnostic := strings.TrimSpace(listErr.Stderr); diagnostic != "" {
-				message += fmt.Sprintf("; ADB stderr: %q", diagnostic)
-			}
-		}
-		return nil, &failure{exit: exitExecution, Code: "adb_failed", Message: message}
+	rows, problem := discover(ctx, discovery)
+	if problem != nil {
+		return nil, problem
 	}
 	selected, err := device.Select(rows, target)
 	if failure := interruption(ctx); failure != nil {
@@ -119,4 +105,26 @@ func interruption(ctx context.Context) *failure {
 	default:
 		return nil
 	}
+}
+
+func discover(ctx context.Context, discovery deviceDiscovery) ([]adb.Device, *failure) {
+	if failure := interruption(ctx); failure != nil {
+		return nil, failure
+	}
+
+	rows, err := discovery.ListDevices(ctx)
+	if failure := interruption(ctx); failure != nil {
+		return nil, failure
+	}
+	if err != nil {
+		message := err.Error()
+		var listErr *adb.ListError
+		if errors.As(err, &listErr) {
+			if diagnostic := strings.TrimSpace(listErr.Stderr); diagnostic != "" {
+				message += fmt.Sprintf("; ADB stderr: %q", diagnostic)
+			}
+		}
+		return nil, &failure{exit: exitExecution, Code: "adb_failed", Message: message}
+	}
+	return rows, nil
 }
