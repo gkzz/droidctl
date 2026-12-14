@@ -385,13 +385,35 @@ Use the [automatic reconnect probe](#observe-automatic-reconnect-after-emulator-
 4. If it distinguishes the controls, trace the signal to the server code for the supported build.
    Verify that the signal belongs to the selected transport and that every reconnect retires its ID before another peer can receive a request.
 
+If the server exposes no reliable distinction, require a server check that binds dispatch to the connection observed at discovery.
+Do not fall back to checking the ID again. The [TCP dispatch trial](#disconnect-during-dispatch) shows where that request can go.
+
+#### Mixed transports as a negative control
+
+The [v0.1.0 proposal](https://github.com/gkzz/droidctl/issues/15#issuecomment-7701766648) limits initial support to one local emulator on the managed server.
+Operating on one of several transports falls outside this proposed scope. Keep device listing and serial selection unchanged.
+
+Register an emulator and an ordinary TCP peer on the same managed server. Select each by serial in separate trials.
+Repeat with two emulators and include a case with one offline row.
+For each successful selection, require the client to reject the operation before sending any device service request.
+Verify that neither peer receives a request. Keep the single-peer controls to test classification independently.
+
+#### Independent evidence on a real emulator
+
 Repeat the comparison with a running Android Virtual Device (AVD) and a separate user server.
 The [Linux AVD trial](#initial-linux-avd-results) observed a restart with a visible gap.
 Also delay selection until after reconnect without waiting for an offline snapshot. Interrupt a pending request in a separate trial.
-Check which peer received each marker independently of the client result. Missing evidence leaves delivery unknown.
+Give each probe request a unique nonce. Collect two independent observations outside the client response.
 
-If the server exposes no reliable distinction, require a server check that binds dispatch to the connection observed at discovery.
-Do not fall back to checking the ID again. The [TCP dispatch trial](#disconnect-during-dispatch) shows where that request can go.
+- **Routing** — Trace incoming ADB `OPEN` packets at the emulator in a test build. Record the nonce and connection for each packet across the disconnect.
+- **Execution** — Instrument the test image to log each marker command's nonce and originating connection when execution begins. Export these records through a separate test channel.
+
+Use fresh control requests before and after reconnect to verify both observers. Record the observation window and any gaps.
+Fail the trial if the replacement receives or executes a request for the original connection, even if the client reports failure.
+An `OPEN` alone establishes routing. EOF and `FAIL` leave execution uncertain and never justify a retry.
+If no violation appears but a control fails or required evidence is missing, mark the trial `inconclusive`. It cannot support enabling device operations.
+Pass only if both controls succeed, both records cover the full window and no stale request reaches the replacement.
+Limit the result to the instrumented build and the observed interval.
 
 ### Conditions for enabling a session
 
