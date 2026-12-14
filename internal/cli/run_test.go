@@ -23,6 +23,10 @@ func TestListCommand(t *testing.T) {
 		{"empty", "device list --output=json --verbose", "", 0, "{\"schema_version\":1,\"status\":\"success\",\"devices\":[]}\n", "ADB", 1},
 		{"invalid", "device list --timeout 0 --output json", "", 2, "invalid_arguments", "", 0},
 		{"unknown", "device list --serial a --output json", "", 2, "invalid_arguments", "", 0},
+		{"single dash before error", "-output=json device list --unknown", "", 2, `"code":"invalid_arguments"`, "", 0},
+		{"single dash after error", "device list --unknown -output json", "", 2, `"code":"invalid_arguments"`, "", 0},
+		{"flag value", "device list -adb-path -output=json --unknown", "", 2, "", "unknown", 0},
+		{"terminator", "device list -- --output=json", "", 2, "", "positional", 0},
 		{"port", "device list --adb-port= --output json", "", 2, "invalid_arguments", "", 0},
 		{"output", "device list --output xml", "", 2, "", "output", 0},
 		{"help", "device list --output json --help", "", 0, "Usage:", "", 0},
@@ -68,4 +72,18 @@ func TestListDeadline(t *testing.T) {
 			t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), diag.String())
 		}
 	})
+}
+
+func TestListJSONRows(t *testing.T) {
+	const rows = "z offline transport_id:2\na device transport_id:1\nb unauthorized\nc no permissions\nd future\na device transport_id:3\n"
+	const want = `{"schema_version":1,"status":"success","devices":[{"serial":"z","state":"offline"},{"serial":"a","state":"device"},{"serial":"b","state":"unauthorized"},{"serial":"c","state":"no permissions"},{"serial":"d","state":"future"},{"serial":"a","state":"device"}]}`
+	runner := runFunc(func(context.Context, executor.Request) (executor.Result, error) {
+		return executor.Result{Stdout: []byte("List of devices attached\n" + rows)}, nil
+	})
+	args := strings.Fields("device list -output=json --adb-host localhost --adb-port 5037")
+	var out, diag bytes.Buffer
+	code := Run(t.Context(), args, runner, &out, &diag)
+	if code != 0 || out.String() != want+"\n" || diag.Len() != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), diag.String())
+	}
 }

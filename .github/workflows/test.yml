@@ -80,10 +80,29 @@ jobs:
             -accel on -no-metrics -camera-back emulated >"$RUNNER_TEMP/emulator.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
+          echo "Waiting for emulator-5554"
           timeout 1200 adb -s emulator-5554 wait-for-device
           adb -s emulator-5554 shell getprop ro.build.fingerprint
           adb -s emulator-5554 shell getprop ro.product.locale
+          echo "Checking droidctl text output"
           droidctl device list | grep -Fx $'emulator-5554\tdevice'
+          echo "Checking droidctl JSON output"
           droidctl device list --output json | jq -e '
             .schema_version == 1 and .status == "success" and
             .devices == [{"serial":"emulator-5554","state":"device"}]'
+      - name: Summarize emulator errors
+        if: failure()
+        run: |
+          log="$RUNNER_TEMP/emulator.log"
+          if [[ ! -f "$log" ]]; then
+            echo "No emulator log was created."
+            exit 0
+          fi
+          # Report fixed categories only. The raw log can include host and device data.
+          tail -n 200 "$log" | awk '
+            /ERROR|FATAL|PANIC/ { errors++ }
+            /KVM|acceleration/ { acceleration++ }
+            /Vulkan|OpenGL|EGL/ { graphics++ }
+            END {
+              printf "Last %d lines: error markers=%d, acceleration mentions=%d, graphics mentions=%d\n", NR, errors, acceleration, graphics
+            }'

@@ -77,6 +77,59 @@ printf '%s\n' 'List of devices attached' 'emulator-5554 device product:sdk_gphon
 		}
 	})
 
+	t.Run("explicit server flags take precedence over environment", func(t *testing.T) {
+		argsFile := filepath.Join(work, "args-explicit-server")
+		t.Setenv("ANDROID_ADB_SERVER_ADDRESS", "127.0.0.1")
+		t.Setenv("ANDROID_ADB_SERVER_PORT", "15037")
+		t.Setenv("DROIDCTL_TEST_ARGS", argsFile)
+		t.Setenv("DROIDCTL_TEST_ERROR", "")
+		cmd := exec.Command(binary, "device", "list", "--output", "json", "--adb-path", adb,
+			"--adb-host", "127.0.0.2", "--adb-port", "15038")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("droidctl: %v, output %q", err, output)
+		}
+		adbArgs, err := os.ReadFile(argsFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"-H\n127.0.0.2\n", "-P\n15038\n"} {
+			if !strings.Contains(string(adbArgs), want) {
+				t.Errorf("adb arguments %q do not contain %q", adbArgs, want)
+			}
+		}
+	})
+
+	t.Run("JSON stdout write failure returns execution error", func(t *testing.T) {
+		t.Setenv("DROIDCTL_TEST_ARGS", filepath.Join(work, "args-broken-stdout"))
+		t.Setenv("DROIDCTL_TEST_ERROR", "")
+		cmd := exec.Command(binary, "device", "list", "--output", "json", "--adb-path", adb)
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := reader.Close(); err != nil {
+			t.Fatal(err)
+		}
+		cmd.Stdout = writer
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Start(); err != nil {
+			_ = writer.Close()
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		err = cmd.Wait()
+		exitError, ok := err.(*exec.ExitError)
+		if !ok || exitError.ExitCode() != 3 {
+			t.Fatalf("exit error = %v, want exit code 3; stderr %q", err, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "write response") {
+			t.Errorf("stderr = %q, want write diagnostic", stderr.String())
+		}
+	})
+
 	t.Run("ADB failure retains diagnostic in JSON", func(t *testing.T) {
 		argsFile := filepath.Join(work, "args-failure")
 		t.Setenv("DROIDCTL_TEST_ARGS", argsFile)

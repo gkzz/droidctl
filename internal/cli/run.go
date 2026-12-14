@@ -53,7 +53,7 @@ func Run(ctx context.Context, args []string, runner adb.Runner, stdout, stderr i
 	}
 	if err != nil {
 		// Parsing may have stopped before the requested error format.
-		*format = requestedFormat(args)
+		*format = requestedFormat(flags, args)
 	}
 	if *format != "text" && *format != "json" {
 		_, _ = fmt.Fprintln(stderr, "invalid --output. Use text or json")
@@ -84,25 +84,34 @@ func Run(ctx context.Context, args []string, runner adb.Runner, stdout, stderr i
 	return writeStatus(writeDevices(stdout, *format, rows), stderr)
 }
 
-func requestedFormat(args []string) string {
+func requestedFormat(flags *flag.FlagSet, args []string) string {
 	format := "text"
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
 			break
 		}
-		if value, ok := strings.CutPrefix(arg, "--output="); ok {
-			format = value
+		option, ok := strings.CutPrefix(arg, "-")
+		if !ok {
+			continue
 		}
-		switch arg {
-		case "--output":
-			i++
-			if i == len(args) {
-				return ""
+		name, value, inline := strings.Cut(strings.TrimPrefix(option, "-"), "=")
+		f := flags.Lookup(name)
+		if f == nil {
+			continue
+		}
+		if !inline {
+			// Match flag.Parse: boolean flags never consume the next argument.
+			if b, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
+				continue
 			}
-			format = args[i]
-		case "--adb-path", "--adb-host", "--adb-port", "--timeout":
 			i++
+			if i < len(args) {
+				value = args[i]
+			}
+		}
+		if name == "output" {
+			format = value
 		}
 	}
 	return format
