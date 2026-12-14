@@ -24,23 +24,25 @@ type loopbackProbe struct {
 
 func TestADBLoopback(t *testing.T) {
 	mode := os.Getenv("DROIDCTL_ADB_LOOPBACK")
+	var emulator bool
 	switch mode {
 	case "":
 		t.Skip("requires an isolated host and an explicit loopback mode")
-	case "tcp", "dispatch", "emulator-registration":
+	case "tcp", "dispatch":
+	case "emulator-registration", "emulator-reconnect":
+		emulator = true
 	default:
 		t.Fatalf("unknown loopback mode %q", mode)
 	}
 	p := startLoopbackProbe(t, mode, adbTestSocketPath(t))
-	registration := mode == "emulator-registration"
-	if registration {
+	if emulator {
 		p.serial = fmt.Sprintf("emulator-%d", p.port()-1)
 	}
-	first := p.connect(t, registration)
+	first := p.connect(t, emulator)
 	before := p.waitDevice(t, true)
 	p.metadata(t, before)
 	var tracker net.Conn
-	if !registration {
+	if !emulator {
 		tracker = privateResearchSocket(t, p.ctx, p.socket)
 		if err := sendADBRequest(tracker, "host:track-devices-l"); err != nil {
 			t.Fatal(err)
@@ -72,17 +74,18 @@ func TestADBLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	var second net.Conn
-	if registration {
+	if mode == "emulator-registration" {
 		p.waitDevice(t, false)
 		second = p.connect(t, true)
 	} else {
+		// Let ADB reconnect without polling for removal or sending another host request.
 		second = p.accept(t)
 	}
 	after := p.waitDevice(t, true)
 	t.Logf("Transport IDs before and after reconnect: %d, %d", before, after)
-	if registration {
+	if emulator {
 		if before == after {
-			t.Fatal("registration reused the original ID")
+			t.Fatal("emulator reused the original ID")
 		}
 		conn := privateResearchSocket(t, p.ctx, p.socket)
 		if err := sendADBRequest(conn, fmt.Sprintf("host:transport-id:%d", before)); !errors.Is(err, errADBRejected) {

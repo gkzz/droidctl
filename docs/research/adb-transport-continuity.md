@@ -91,7 +91,36 @@ Client received OKAY for shell:echo droidctl-fresh
 
 The same server assigned a new transport ID and kept the synthetic peer's `emulator-` serial.
 Qualifying a transport for device operations requires evidence beyond the serial prefix.
-The probe covers explicit registration after the old row disappears. Automatic rediscovery and reconnect without an observed gap still need verification.
+This mode requests registration again after the old row disappears.
+
+### Observe automatic reconnect after emulator registration
+
+Use the same isolated Linux setup as the [TCP probe](#reproduce-the-tcp-probe).
+
+```sh
+DROIDCTL_ADB_LOOPBACK=emulator-reconnect go test -v -count=1 ./internal/adb -run '^TestADBLoopback$'
+```
+
+The probe sends `host:emulator:<port>` once and selects the original ID on a smart socket.
+After closing the first peer connection, the probe keeps the listener open and waits up to eight seconds for ADB to connect again.
+It neither polls for removal nor requests another registration. An offline interval could still occur.
+
+On Linux x86-64 (WSL2), both ADB builds reported server protocol `0029`.
+Each row describes one run with a synthetic peer.
+
+| Platform-Tools build | Mode | IDs before and after | Request on the old socket | Selection of the original ID on a new socket |
+| --- | --- | --- | --- | --- |
+| 37.0.1-15733141 | `emulator-reconnect` | 1 → 2 | Broken pipe | Rejected |
+| 37.0.3-16887417 | `emulator-reconnect` | 1 → 2 | Broken pipe | Rejected |
+| 37.0.3-16887417 | `emulator-registration` | 1 → 2 | EOF | Rejected |
+| 37.0.3-16887417 | `tcp` | 1 → 1 | EOF | Reached the replacement |
+| 37.0.3-16887417 | [`dispatch`](#disconnect-during-dispatch) | 1 → 1 | EOF | Reached the replacement |
+
+In both automatic emulator runs, the replacement peer received only the fresh marker during the observation windows.
+The probe fails if ADB reuses the ID, accepts the old ID, or routes the stale request to the replacement during observation.
+The TCP and emulator runs returned the same `unknown` device path and accepted the local selector.
+These results leave the registration path of a discovered device uncertain.
+Real emulator rediscovery and coexistence with a running ADB server still need verification.
 
 ### Reproduce the server lifetime probe
 
