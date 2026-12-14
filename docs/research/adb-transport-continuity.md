@@ -405,6 +405,40 @@ Repeat with two emulators and include a case with one offline row.
 For each successful selection, require the client to reject the operation before sending any device service request.
 Verify that neither peer receives a request. Keep the single-peer controls to test classification independently.
 
+#### Registration signals on the private server
+
+**Decision for #15:** Reject the tested signals. Matching the selected ID against the local selector accepts ordinary TCP.
+Keep device operations disabled until the server can bind dispatch to the connection observed during discovery.
+
+At the [reviewed AOSP revision](#source-findings), [socket registration][registration] uses an internal flag to skip the connection wait for emulators.
+The [long listing][listing] omits this flag. The [host selector][requests] maps `tport:local` to `kTransportLocal` and returns the selected transport ID.
+That ID identifies the selection. It carries no registration flag.
+
+Run the [classification probe](../../internal/adb/classification_research_test.go) from the repository root with the [isolated Linux setup](#reproduce-the-tcp-probe).
+
+```sh
+DROIDCTL_ADB_CLASSIFICATION=1 go test -v -count=1 ./internal/adb -run '^TestADBLoopbackClassification$'
+```
+
+One run on Linux x86-64 (WSL2) used Platform-Tools 37.0.1 build `15733141`, protocol `0029`.
+The executable had SHA-256 `a902be8f45c6c62e76c9efaf6947a0fa747c9cabd89a2ac8e0d16ecb30b3ed01`.
+Its source revision remains unverified. Each row below used a fresh server and the same synthetic banner.
+Pairs follow registration order. Each peer disconnected once in that order and ADB reconnected without another registration request.
+
+| Registration | Initial IDs | After first reconnect | After second reconnect | `host:tport:local` throughout |
+| --- | --- | --- | --- | --- |
+| Emulator | 1 | 2 | — | Matched selected ID |
+| Ordinary TCP | 1 | 1 | — | Matched selected ID |
+| Emulator, TCP | 1, 2 | 3, 2 | 3, 2 | Rejected |
+| Emulator, emulator | 1, 2 | 3, 2 | 3, 4 | Rejected |
+
+For each online row, `host:tport:serial` returned the ID from `host:devices-l`. The probe used serials only for lookup.
+Every ID-specific `get-devpath` returned `unknown`. The local selector also rejected both two-peer configurations while one emulator withheld its handshake and appeared offline.
+The log uses zero for selector rejection. Neither peer received an `OPEN` during the 250 ms checks after each selection.
+
+ID changes distinguished these reconnects only after disconnection. They cannot establish the origin of a newly discovered transport before dispatch.
+The probe stops at host queries. It tests neither a production dispatch guard nor a real AVD.
+
 #### Independent evidence on a real emulator
 
 Run the acceptance trial with a running Android Virtual Device (AVD) on the [droidctl-managed server](../specs/adb.md#managed-server).
@@ -465,6 +499,8 @@ Do not use a shared server shutdown command to reclaim an orphan.
 3. Check [emulator registration](#can-support-start-with-local-emulators) before testing a binding guarantee against the [real environment matrix][validation]. Check USB coexistence separately.
 4. Once the tests confirm the guarantee, add the session and connect the read-only diagnostics source. Keep dismissal subject to [ANR revalidation](../specs/anr.md#dismissal).
 
+[registration]: https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/transport.cpp#1426
+[listing]: https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/transport.cpp#1333
 [transport]: https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/transport.cpp#257
 [requests]: https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/adb.cpp#1123
 [tracker]: https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/transport.cpp#707
