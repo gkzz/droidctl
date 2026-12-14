@@ -41,7 +41,8 @@ For v0.1.0, any disconnect or reconnect invalidates the device session permanent
 Before enabling device operations, verify disconnect and reconnect behavior on the supported Platform-Tools version.
 If the client cannot establish continuity, it must stop the operation. Device-list monitoring alone cannot close the race between a notification and a service request.
 Keep device services disabled until the client can bind discovery and each service to the same transport connection.
-A [host probe](../research/adb-transport-continuity.md) observed TCP reconnection with an unchanged ID on Platform-Tools 37.0.1.
+On Platform-Tools 37.0.1 and 37.0.3, [synthetic peers](../research/adb-transport-continuity.md#observe-automatic-reconnect-after-emulator-registration) retained the ID after ordinary TCP reconnects and received new IDs after emulator registration and reconnect.
+The tested host queries could not [distinguish these registration paths](../research/adb-transport-continuity.md#can-support-start-with-local-emulators).
 
 | Concept | What it establishes |
 | --- | --- |
