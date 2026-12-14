@@ -77,6 +77,24 @@ These are research markers. [Issue #25](https://github.com/gkzz/droidctl/issues/
 The files do not establish when the dialog appeared or whether it caused the first disconnect.
 No ADB hierarchy XML or post-dismissal observation accompanies this step. The [manual procedure](#manual-dismissal-and-outcome) still requires a separate emulator trial.
 
+## System UI comparison on the first Unicode attempt
+
+A later [Android 17 English job](https://github.com/gkzz/maestro-playground/actions/runs/49288475505/job/151649364024) in the same PR passed after one retry.
+The [workflow](https://github.com/gkzz/maestro-playground/blob/760683a1d2baaadc90fbdae0911a1561532869d5/.github/workflows/e2e.yml) requested a Pixel 9 with the x86-64 Google APIs 16 KB image.
+The droidctl device list check passed before Maestro started.
+
+The first attempt failed at `Input/Keyboard`. The failed command started on December 14, 2026 at 12:53:17 UTC. The exact capture time is unknown.
+The [first-attempt artifact](https://github.com/gkzz/maestro-playground/actions/runs/49288475505/artifacts/16753697496) links command sequence 3 to the step 004 screenshot and hierarchy.
+The 1080 × 2424 screenshot shows “System UI isn't responding” over the Flutter demo app.
+The [sanitized System UI panel](../../internal/adb/testdata/anr/system-ui/pr85.json) keeps the same attributes and excludes the same unrelated UI as the [Pixel Launcher fixture](#second-incident-on-the-unicode-retry).
+
+Both panels have the same title and button resource IDs. The title text and bounds differ.
+The research test expects `candidate` for Pixel Launcher and `no_match` for System UI.
+Here `no_match` means that the Pixel Launcher signature is absent. An ANR is still visible.
+
+The [playground retry wrapper](https://github.com/gkzz/maestro-playground/blob/760683a1d2baaadc90fbdae0911a1561532869d5/e2e/test_android_with_retry) reported dialog dismissal on its first verification check.
+Maestro then completed the flow. This run provides no evidence of droidctl dismissal or Pixel Launcher recovery.
+
 ## Available environment and results
 
 The local host ran Linux x86-64 under WSL2, with 8 logical CPUs and 7.6 GiB of visible memory.

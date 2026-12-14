@@ -167,25 +167,30 @@ func (s launcherSignature) marker() string {
 }
 
 func TestANRFailedStepSummary(t *testing.T) {
-	// Keep only the status and sequence of the four commands from the PR #85 retry.
+	// Both PR #85 captures failed at sequence 3 after three completed commands.
 	const commands = `[
   {"metadata":{"status":"COMPLETED","sequenceNumber":0}},
   {"metadata":{"status":"COMPLETED","sequenceNumber":1}},
   {"metadata":{"status":"COMPLETED","sequenceNumber":2}},
   {"metadata":{"status":"FAILED","sequenceNumber":3}}
  ]`
-	data, err := os.ReadFile("testdata/anr/pixel-launcher/pr85.json")
-	if err != nil {
-		t.Fatal(err)
+	readPanel := func(app string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join("testdata", "anr", app, "pr85.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
 	}
-	dialog := string(data)
+	dialog := readPanel("pixel-launcher")
+	systemUI := readPanel("system-ui")
 	withExtraNode := func(attributes string) string {
 		return `{"children":[` + dialog + `,{"attributes":` + attributes + `}]}`
 	}
 	for _, tc := range []struct{ name, metadata, tree, shot, want string }{
-		{"matched", commands, dialog, "step-004-private.png", "step_screenshot=present step_pixel_launcher_anr=candidate"},
+		{"pixel launcher retry", commands, dialog, "step-004-private.png", "step_screenshot=present step_pixel_launcher_anr=candidate"},
 		{"earlier warning", strings.Replace(commands, "COMPLETED", "WARNED", 1), dialog, "step-004-private.png", "step_screenshot=present step_pixel_launcher_anr=candidate"},
-		{"other app", commands, strings.Replace(dialog, "Pixel Launcher", "System UI", 1), "step-004-private.png", "step_screenshot=present step_pixel_launcher_anr=no_match"},
+		{"system UI first attempt", commands, systemUI, "step-004-private.png", "step_screenshot=present step_pixel_launcher_anr=no_match"},
 		{"conflicting title", commands, withExtraNode(`{"resource-id":"android:id/alertTitle","text":"System UI isn't responding"}`), "step-004-private.png", "step_screenshot=present step_pixel_launcher_anr=unknown"},
 		{"duplicate close", commands, withExtraNode(`{"resource-id":"android:id/aerr_close"}`), "step-004-private.png", "step_screenshot=present step_pixel_launcher_anr=unknown"},
 		{"missing wait", commands, strings.Replace(dialog, "android:id/aerr_wait", "unrelated", 1), "step-004-private.png", "step_screenshot=present step_pixel_launcher_anr=unknown"},
