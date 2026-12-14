@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"io"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -85,5 +86,56 @@ func TestListJSONRows(t *testing.T) {
 	code := Run(t.Context(), args, runner, &out, &diag)
 	if code != 0 || out.String() != want+"\n" || diag.Len() != 0 {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), diag.String())
+	}
+}
+
+type responseWriterFunc func([]byte) (int, error)
+
+func (f responseWriterFunc) Write(p []byte) (int, error) { return f(p) }
+
+func TestListInterruptedDuringResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name, format       string
+		failWrite, failADB bool
+		want               int
+	}{
+		{"deadline during JSON", "json", false, false, 124},
+		{"deadline during failed write", "text", true, false, 124},
+		{"cancel during text", "text", false, false, 130},
+		{"cancel during failed write", "json", true, false, 130},
+		{"cancel during error response", "json", false, true, 130},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var command context.Context
+				runner := runFunc(func(ctx context.Context, _ executor.Request) (executor.Result, error) {
+					command = ctx
+					if tc.failADB {
+						return executor.Result{}, io.ErrUnexpectedEOF
+					}
+					return executor.Result{Stdout: []byte("List of devices attached\na device\n")}, nil
+				})
+				writes := 0
+				stdout := responseWriterFunc(func(p []byte) (int, error) {
+					writes++
+					if tc.want == 130 {
+						cancel()
+					}
+					<-command.Done()
+					if tc.failWrite {
+						return 0, io.ErrClosedPipe
+					}
+					return len(p), nil
+				})
+				var diag bytes.Buffer
+				args := []string{"device", "list", "--output", tc.format, "--adb-host", "localhost", "--adb-port", "5037", "--timeout", "1s"}
+				code := Run(ctx, args, runner, stdout, &diag)
+				if code != tc.want || writes != 1 || (diag.Len() > 0) != tc.failWrite {
+					t.Fatalf("exit %d, writes %d, stderr %q", code, writes, diag.String())
+				}
+			})
+		})
 	}
 }

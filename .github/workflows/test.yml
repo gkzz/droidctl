@@ -73,6 +73,7 @@ jobs:
         timeout-minutes: 22
         run: |
           set -euo pipefail
+          echo "DEVICE_LIST_STAGE=Android emulator setup completed" >> "$GITHUB_ENV"
           export PATH="$ANDROID_HOME/platform-tools:$RUNNER_TEMP:$PATH"
           adb start-server
           "$ANDROID_HOME/emulator/emulator" -avd droidctl-list -port 5554 \
@@ -80,19 +81,30 @@ jobs:
             -accel on -no-metrics -camera-back emulated >"$RUNNER_TEMP/emulator.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
+          kill -0 "$pid"
+          echo "DEVICE_LIST_STAGE=Emulator process launched" >> "$GITHUB_ENV"
           echo "Waiting for emulator-5554"
           timeout 1200 adb -s emulator-5554 wait-for-device
+          echo "DEVICE_LIST_STAGE=ADB device ready" >> "$GITHUB_ENV"
           adb -s emulator-5554 shell getprop ro.build.fingerprint
           adb -s emulator-5554 shell getprop ro.product.locale
           echo "Checking droidctl text output"
           droidctl device list | grep -Fx $'emulator-5554\tdevice'
+          echo "DEVICE_LIST_STAGE=Text output verified" >> "$GITHUB_ENV"
           echo "Checking droidctl JSON output"
           droidctl device list --output json | jq -e '
             .schema_version == 1 and .status == "success" and
             .devices == [{"serial":"emulator-5554","state":"device"}]'
+          echo "DEVICE_LIST_STAGE=JSON output verified" >> "$GITHUB_ENV"
       - name: Summarize emulator errors
         if: failure()
         run: |
+          stage="${DEVICE_LIST_STAGE:-No Android setup stage completed}"
+          printf 'Last completed Android stage: %s\n' "$stage"
+          {
+            printf '### Android device-list check\n\n'
+            printf 'Last completed stage: **%s**\n\n' "$stage"
+          } >> "$GITHUB_STEP_SUMMARY"
           log="$RUNNER_TEMP/emulator.log"
           if [[ ! -f "$log" ]]; then
             echo "No emulator log was created."

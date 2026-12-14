@@ -25,7 +25,7 @@ List devices in ADB order, including offline devices.
 `
 
 // Run executes one command. A nil runner uses the installed ADB executable.
-func Run(ctx context.Context, args []string, runner adb.Runner, stdout, stderr io.Writer) int {
+func Run(ctx context.Context, args []string, runner adb.Runner, stdout, stderr io.Writer) (code int) {
 	var config adb.Config
 	flags := flag.NewFlagSet("droidctl", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -70,6 +70,13 @@ func Run(ctx context.Context, args []string, runner adb.Runner, stdout, stderr i
 	}
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
+	// Check after response I/O and before cleanup cancels the command.
+	// A response may already be on stdout, so only adjust the exit code.
+	defer func() {
+		if problem := interruption(ctx); problem != nil {
+			code = problem.exit
+		}
+	}()
 	client, err := adb.New(runner, config)
 	if err != nil {
 		return invalid(err)
