@@ -27,13 +27,13 @@ func TestADBLoopback(t *testing.T) {
 	switch mode {
 	case "":
 		t.Skip("requires an isolated host and an explicit loopback mode")
-	case "tcp", "dispatch", "emulator-registration", "emulator-reconnect":
+	case "tcp", "dispatch", "emulator-registration", "emulator-reconnect", "emulator-dispatch":
 	default:
 		t.Fatalf("unknown loopback mode %q", mode)
 	}
 	useEmulatorRegistration := strings.HasPrefix(mode, "emulator-")
 	explicitReregistration := mode == "emulator-registration"
-	disconnectDuringDispatch := mode == "dispatch"
+	disconnectDuringDispatch := mode == "dispatch" || mode == "emulator-dispatch"
 	p := startLoopbackProbe(t, mode, adbTestSocketPath(t))
 	if useEmulatorRegistration {
 		p.serial = fmt.Sprintf("emulator-%d", p.port()-1)
@@ -84,24 +84,17 @@ func TestADBLoopback(t *testing.T) {
 	after := p.waitDevice(t, true)
 	t.Logf("Transport IDs before and after reconnect: %d, %d", before, after)
 	if useEmulatorRegistration {
-		if before == after {
-			t.Fatal("emulator reused the original ID")
-		}
-		conn := privateResearchSocket(t, p.ctx, p.socket)
-		if err := sendADBRequest(conn, fmt.Sprintf("host:transport-id:%d", before)); !errors.Is(err, errADBRejected) {
-			t.Fatalf("expected rejection of original ID, got %v", err)
-		}
-		t.Log("Fresh smart socket rejected the original transport ID")
+		p.checkRetiredIDs(t, after, before)
 	} else if before != after {
 		t.Fatal("TCP reconnect changed the transport ID")
 	}
 
-	err := verifyReplacement(t, second, pending, pinned, func(marker string) {
+	err := verifyReplacement(t, second, pending, pinned, before == after, func(marker string) {
 		id := after
 		if marker == delayedSelection {
 			id = before
-		} else if pending != nil {
-			id = p.waitDevice(t, true)
+		} else if pending != nil && p.waitDevice(t, true) != after {
+			t.Fatal("transport changed before fresh control")
 		}
 		p.control(t, second, id, "Replacement", marker)
 	})
@@ -110,6 +103,50 @@ func TestADBLoopback(t *testing.T) {
 	}
 	if tracker != nil {
 		p.checkTracker(t, tracker)
+	}
+}
+
+// TestADBLoopbackSeries keeps one server alive across four automatic reconnects.
+func TestADBLoopbackSeries(t *testing.T) {
+	if os.Getenv("DROIDCTL_ADB_LOOPBACK") != "emulator-reconnect" {
+		t.Skip("requires an isolated host and emulator-reconnect mode")
+	}
+	p := startLoopbackProbe(t, "emulator-reconnect", adbTestSocketPath(t))
+	p.serial = fmt.Sprintf("emulator-%d", p.port()-1)
+	peer := p.connect(t, true)
+	current := p.waitDevice(t, true)
+	var retired []uint64
+	for round := 1; round <= 4; round++ {
+		pinned := p.selectID(t, current)
+		retired = append(retired, current)
+		if err := peer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		peer = p.accept(t)
+		current = p.waitDevice(t, true)
+		t.Logf("Reconnect %d: retired IDs %v, current ID %d", round, retired, current)
+		p.checkRetiredIDs(t, current, retired...)
+		if err := verifyReplacement(t, peer, nil, pinned, false, func(marker string) {
+			p.control(t, peer, current, "Replacement", fmt.Sprintf("%s-%d", marker, round))
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func (p loopbackProbe) checkRetiredIDs(t *testing.T, current uint64, retired ...uint64) {
+	t.Helper()
+	for _, id := range retired {
+		if id == current {
+			t.Fatalf("emulator reused retired ID %d", id)
+		}
+		conn := privateResearchSocket(t, p.ctx, p.socket)
+		err := sendADBRequest(conn, fmt.Sprintf("host:transport-id:%d", id))
+		_ = conn.Close()
+		if !errors.Is(err, errADBRejected) {
+			t.Fatalf("expected rejection of ID %d, got %v", id, err)
+		}
+		t.Logf("Fresh smart socket rejected transport ID %d", id)
 	}
 }
 

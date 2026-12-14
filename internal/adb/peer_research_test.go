@@ -93,7 +93,7 @@ func expectPeerOpen(t *testing.T, peer net.Conn, label, marker string) uint32 {
 
 const delayedSelection = "shell:echo droidctl-delayed-selection"
 
-func verifyReplacement(t *testing.T, peer, pending, pinned net.Conn, control func(string)) error {
+func verifyReplacement(t *testing.T, peer, pending, pinned net.Conn, reusedID bool, control func(string)) error {
 	t.Helper()
 	if pending != nil {
 		if err := checkNoOpen(peer); err != nil {
@@ -108,7 +108,7 @@ func verifyReplacement(t *testing.T, peer, pending, pinned net.Conn, control fun
 	if err := verifyDisconnect(t, peer, "stale", sendADBRequest(pinned, "shell:echo droidctl-stale")); err != nil {
 		return err
 	}
-	if pending != nil {
+	if pending != nil && reusedID {
 		control(delayedSelection)
 	}
 	control("shell:echo droidctl-fresh")

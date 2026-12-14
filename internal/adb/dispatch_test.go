@@ -36,6 +36,17 @@ func (c *dispatchSocket) Write(b []byte) (int, error)   { return c.writes.Write(
 func (*dispatchSocket) SetDeadline(time.Time) error     { return nil }
 func (*dispatchSocket) SetReadDeadline(time.Time) error { return nil }
 
+func TestDispatchRetiredID(t *testing.T) {
+	peer := new(dispatchSocket)
+	pending := &dispatchSocket{reply: strings.NewReader("")}
+	pinned := &dispatchSocket{reply: strings.NewReader("")}
+	var controls []string
+	err := verifyReplacement(t, peer, pending, pinned, false, func(marker string) { controls = append(controls, marker) })
+	if err != nil || !slices.Equal(controls, []string{"shell:echo droidctl-fresh"}) {
+		t.Fatalf("controls %v, error %v", controls, err)
+	}
+}
+
 func TestDispatchReplacement(t *testing.T) {
 	const pending = "shell:echo droidctl-pending"
 	const stale = "shell:echo droidctl-stale"
@@ -87,7 +98,7 @@ func TestDispatchReplacement(t *testing.T) {
 				pinned.reply = strings.NewReader("")
 			}
 			var controls []string
-			err := verifyReplacement(t, peer, client, pinned, func(marker string) { controls = append(controls, marker) })
+			err := verifyReplacement(t, peer, client, pinned, true, func(marker string) { controls = append(controls, marker) })
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("got %v, want error containing %q", err, tc.wantErr)
