@@ -369,6 +369,63 @@ The fake queues a replay during the pending read so an early peer check cannot d
 go test ./internal/adb -run '^TestDispatch'
 ```
 
+### Can support start with local emulators?
+
+Keep emulator operations disabled. The [repeated trials](#repeat-emulator-reconnects-and-interrupt-a-pending-request) controlled how the peer registered.
+In production, the managed server discovers an existing device. The client needs evidence of how that particular transport registered.
+An emulator serial, an expected port or a successful `device list` check cannot supply that evidence.
+
+Test whether the server can identify the registration path before relying on ID retirement.
+Use the [automatic reconnect probe](#observe-automatic-reconnect-after-emulator-registration) as the positive control and ordinary TCP as the negative control.
+
+1. Start a private server for each control. Keep the peer and its advertised properties identical across runs.
+2. Record what managed discovery exposes for the selected ID before disconnect. Keep the probe mode hidden from the selection logic.
+3. Reject the candidate if it accepts ordinary TCP or needs a device service to classify the transport.
+   If it rejects both controls, it cannot enable emulator support.
+4. If it distinguishes the controls, trace the signal to the server code for the supported build.
+   Verify that the signal belongs to the selected transport and that every reconnect retires its ID before another peer can receive a request.
+
+If the server exposes no reliable distinction, require a server check that binds dispatch to the connection observed at discovery.
+Do not fall back to checking the ID again. The [TCP dispatch trial](#disconnect-during-dispatch) shows where that request can go.
+
+#### Evidence for each trial
+
+Record the Platform-Tools version and build number, the SHA-256 digest of the ADB executable that started the server, and the AOSP revision under review.
+Include the build records or other evidence linking that revision to the executable.
+If the link is unknown, report the observed behavior but leave any guarantee that depends on the source unverified.
+Repeat verification when the executable changes.
+
+#### Mixed transports as a negative control
+
+The [v0.1.0 proposal](https://github.com/gkzz/droidctl/issues/15#issuecomment-7701766648) limits initial support to one local emulator on the managed server.
+Operating on one of several transports falls outside this proposed scope. Keep device listing and serial selection unchanged.
+
+Register an emulator and an ordinary TCP peer on the same managed server. Select each by serial in separate trials.
+Repeat with two emulators and include a case with one offline row.
+For each successful selection, require the client to reject the operation before sending any device service request.
+Verify that neither peer receives a request. Keep the single-peer controls to test classification independently.
+
+#### Independent evidence on a real emulator
+
+Run the acceptance trial with a running Android Virtual Device (AVD) on the [droidctl-managed server](../specs/adb.md#managed-server).
+Use that same server for discovery, transport selection and every probe request.
+Test coexistence separately with the user's ADB server running alongside the managed server.
+Exclude requests through the user's server from the acceptance results.
+
+The [Linux AVD trial](#initial-linux-avd-results) observed a restart with a visible gap.
+Also delay selection until after reconnect without waiting for an offline snapshot. Interrupt a pending request in a separate trial.
+Give each probe request a unique nonce. Collect two independent observations outside the client response.
+
+- **Routing** — Trace incoming ADB `OPEN` packets at the emulator in a test build. Record the nonce and connection for each packet across the disconnect.
+- **Execution** — Instrument the test image to log each marker command's nonce and originating connection when execution begins. Export these records through a separate test channel.
+
+Use fresh control requests before and after reconnect to verify both observers. Record the observation window and any gaps.
+Fail the trial if the replacement receives or executes a request for the original connection, even if the client reports failure.
+An `OPEN` alone establishes routing. EOF and `FAIL` leave execution uncertain and never justify a retry.
+If no violation appears but a control fails or required evidence is missing, mark the trial `inconclusive`. It cannot support enabling device operations.
+Pass only if both controls succeed, both records cover the full window and no stale request reaches the replacement.
+Limit the result to the instrumented build and the observed interval.
+
 ### Conditions for enabling a session
 
 Require a server guarantee that ties the discovered connection to service dispatch.
@@ -405,7 +462,7 @@ Do not use a shared server shutdown command to reclaim an orphan.
 
 1. The [dispatch probe](#disconnect-during-dispatch) covers controlled disconnects. Service requests remain inside the research probe.
 2. Review temporary paths and child lifetime independently of transport support. Cover startup failure, cancellation and concurrent close on supported hosts.
-3. Test a binding guarantee against the traces and the [real environment matrix][validation]. Include USB coexistence and emulator reconnects without an observed offline state.
+3. Check [emulator registration](#can-support-start-with-local-emulators) before testing a binding guarantee against the [real environment matrix][validation]. Check USB coexistence separately.
 4. Once the tests confirm the guarantee, add the session and connect the read-only diagnostics source. Keep dismissal subject to [ANR revalidation](../specs/anr.md#dismissal).
 
 [transport]: https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/transport.cpp#257
