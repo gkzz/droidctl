@@ -388,6 +388,13 @@ Use the [automatic reconnect probe](#observe-automatic-reconnect-after-emulator-
 If the server exposes no reliable distinction, require a server check that binds dispatch to the connection observed at discovery.
 Do not fall back to checking the ID again. The [TCP dispatch trial](#disconnect-during-dispatch) shows where that request can go.
 
+#### Evidence for each trial
+
+Record the Platform-Tools version and build number, the SHA-256 digest of the ADB executable that started the server, and the AOSP revision under review.
+Include the build records or other evidence linking that revision to the executable.
+If the link is unknown, report the observed behavior but leave any guarantee that depends on the source unverified.
+Repeat verification when the executable changes.
+
 #### Mixed transports as a negative control
 
 The [v0.1.0 proposal](https://github.com/gkzz/droidctl/issues/15#issuecomment-7701766648) limits initial support to one local emulator on the managed server.
@@ -400,7 +407,11 @@ Verify that neither peer receives a request. Keep the single-peer controls to te
 
 #### Independent evidence on a real emulator
 
-Repeat the comparison with a running Android Virtual Device (AVD) and a separate user server.
+Run the acceptance trial with a running Android Virtual Device (AVD) on the [droidctl-managed server](../specs/adb.md#managed-server).
+Use that same server for discovery, transport selection and every probe request.
+Test coexistence separately with the user's ADB server running alongside the managed server.
+Exclude requests through the user's server from the acceptance results.
+
 The [Linux AVD trial](#initial-linux-avd-results) observed a restart with a visible gap.
 Also delay selection until after reconnect without waiting for an offline snapshot. Interrupt a pending request in a separate trial.
 Give each probe request a unique nonce. Collect two independent observations outside the client response.
