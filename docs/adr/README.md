@@ -5,3 +5,4 @@
 3. [Require explicit recovery](0003-opt-in-recovery.md)
 4. [Separate adapters from external plugins](0004-extension-strategy.md)
 5. [Anchor diagnostics artifact publication to an open directory](0005-anchor-diagnostics-artifact-publication.md)
+6. [Set ADB identity requirements by operation (proposed)](0006-adb-device-identity-model.md)
