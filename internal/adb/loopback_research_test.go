@@ -2,6 +2,7 @@ package adb
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -156,6 +157,11 @@ func startLoopbackProbe(t *testing.T, mode, path string) loopbackProbe {
 	cmd := privateResearchADB(t, path)
 	ctx, cancel := context.WithTimeout(interrupt, 8*time.Second)
 	defer cancel()
+	binary, err := os.ReadFile(cmd.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("adb SHA-256=%x", sha256.Sum256(binary))
 	version, err := exec.CommandContext(ctx, cmd.Path, "version").Output()
 	if err != nil {
 		t.Fatal(err)
@@ -166,18 +172,22 @@ func startLoopbackProbe(t *testing.T, mode, path string) loopbackProbe {
 			t.Log(strings.TrimSpace(line))
 		}
 	}
-	listener, err := researchemulator.ListenADB(0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeOnResearchInterrupt(t, interrupt, listener)
-	p := loopbackProbe{ctx: interrupt, socket: path, serial: listener.Addr().String(), listener: listener}
+	p := newLoopbackPeer(t, interrupt, path)
 	startResearchProcess(t, cmd)
 	t.Logf("ADB server protocol: %s", privateResearchQuery(t, p.ctx, path, "host:version"))
 	if privateResearchQuery(t, p.ctx, path, "host:devices-l") != "" {
 		t.Fatal("expected empty private server")
 	}
 	return p
+}
+
+func newLoopbackPeer(t *testing.T, interrupt context.Context, path string) loopbackProbe {
+	listener, err := researchemulator.ListenADB(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeOnResearchInterrupt(t, interrupt, listener)
+	return loopbackProbe{ctx: interrupt, socket: path, serial: listener.Addr().String(), listener: listener}
 }
 
 func (p loopbackProbe) port() int { return p.listener.Addr().(*net.TCPAddr).Port }
@@ -210,6 +220,12 @@ func (p loopbackProbe) connect(t *testing.T, registration bool) net.Conn {
 
 func (p loopbackProbe) accept(t *testing.T) net.Conn {
 	t.Helper()
+	conn := p.acceptOffline(t)
+	completeHandshake(t, conn)
+	return conn
+}
+
+func (p loopbackProbe) acceptOffline(t *testing.T) net.Conn {
 	if err := p.listener.SetDeadline(time.Now().Add(8 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -223,11 +239,14 @@ func (p loopbackProbe) accept(t *testing.T) net.Conn {
 	if err != nil || command != "CNXN" {
 		t.Fatalf("expected CNXN, got %q, %v", command, err)
 	}
+	return conn
+}
+
+func completeHandshake(t *testing.T, conn net.Conn) {
 	const banner = "device::ro.product.name=synthetic;ro.product.device=synthetic;"
 	if err := writePeerPacket(conn, "CNXN", 0x01000001, 4096, banner); err != nil {
 		t.Fatal(err)
 	}
-	return conn
 }
 
 func (p loopbackProbe) device(t *testing.T, rows string) (Device, bool) {
