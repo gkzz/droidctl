@@ -94,6 +94,9 @@ func observeRegistration(t *testing.T, peers []loopbackProbe, connections []net.
 			path := privateResearchQuery(t, p.ctx, p.socket, fmt.Sprintf("host-transport-id:%d:get-devpath", id))
 			local := p.tport(t, "local")
 			t.Logf("peer=%d selected=%d devpath=%q local=%d localMatch=%t", i, id, path, local, id == local)
+			if path != "unknown" {
+				t.Errorf("transport %d: get-devpath returned %q, want unknown", id, path)
+			}
 			if len(peers) == 1 && local != id {
 				t.Errorf("local selector returned %d, want selected ID %d", local, id)
 			}
