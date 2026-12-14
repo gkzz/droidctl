@@ -1,18 +1,16 @@
 package main
 
 import (
-	"fmt"
-	"io"
+	"context"
 	"os"
+	"os/signal"
+
+	"github.com/gkzz/droidctl/internal/cli"
 )
 
-func printUsage(w io.Writer) error {
-	_, err := fmt.Fprintln(w, "Usage: droidctl")
-	return err
-}
-
 func main() {
-	if err := printUsage(os.Stdout); err != nil {
-		os.Exit(1)
-	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	code := cli.Run(ctx, os.Args[1:], nil, os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
 }

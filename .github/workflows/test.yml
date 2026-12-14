@@ -7,6 +7,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      include_android:
+        description: Check device list on an Android 17 Pixel 9 emulator
+        type: boolean
+        default: false
       include_macos:
         description: Also run tests and build on macOS
         type: boolean
@@ -40,3 +44,46 @@ jobs:
         run: make go-test-race
       - name: Build
         run: make go-build
+
+  device-list:
+    if: github.event_name == 'workflow_dispatch' && inputs.include_android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-mise
+      - name: Build droidctl
+        run: |
+          mise install --locked go
+          mise exec -- go build -o "$RUNNER_TEMP/droidctl" ./cmd/droidctl
+      - uses: ./.github/actions/setup-emulator-host
+      - name: Install command-line tools with the Pixel 9 profile
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "cmdline-tools;22.0"'
+      - uses: ./.github/actions/setup-android-emulator
+        with:
+          image: system-images;android-37.0;google_apis_ps16k;x86_64
+          avd-name: droidctl-list
+          android-user-home: ${{ runner.temp }}/android-list
+          command-line-tools: "22.0"
+          profile: pixel_9
+          install-sdk: "true"
+      - name: Check the emulator in text and JSON
+        timeout-minutes: 22
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$RUNNER_TEMP:$PATH"
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd droidctl-list -port 5554 \
+            -no-window -gpu swiftshader -no-snapshot -noaudio -no-boot-anim \
+            -accel on -no-metrics -camera-back emulated >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          timeout 1200 adb -s emulator-5554 wait-for-device
+          adb -s emulator-5554 shell getprop ro.build.fingerprint
+          adb -s emulator-5554 shell getprop ro.product.locale
+          droidctl device list | grep -Fx $'emulator-5554\tdevice'
+          droidctl device list --output json | jq -e '
+            .schema_version == 1 and .status == "success" and
+            .devices == [{"serial":"emulator-5554","state":"device"}]'

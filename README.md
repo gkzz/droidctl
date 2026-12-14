@@ -2,7 +2,19 @@
 
 Manage, diagnose, and recover Android devices.
 
-droidctl is a Go command-line tool for Android devices and emulators. Today it prints a usage line. The first release will use Android SDK Platform-Tools for the Android Debug Bridge (`adb`).
+droidctl is a Go command-line tool for Android devices and emulators. Use it to list devices with Android SDK Platform-Tools for the Android Debug Bridge (`adb`).
+
+## List devices
+
+From the repository root, use the [Go setup](docs/development.md#setup) and put `adb` on your PATH.
+
+```sh
+go run ./cmd/droidctl device list
+go run ./cmd/droidctl device list --output json
+```
+
+The list includes offline and unauthorized devices. An empty list is a successful result.
+Use [server options](docs/specs/cli.md#configuration) to choose the endpoint. The installed ADB client can start a local server or replace an incompatible one.
 
 ## Development
 
@@ -22,7 +34,6 @@ The first release will help you investigate Android test failures.
 The examples show planned commands. Use a new directory for each collection or dismissal. Create its parent directory first.
 
 ```sh
-droidctl device list
 droidctl --serial emulator-5554 diagnostics collect --dir ./artifacts
 droidctl --serial emulator-5554 anr detect
 droidctl --serial emulator-5554 anr dismiss --dir ./recovery

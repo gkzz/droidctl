@@ -1,6 +1,10 @@
 # CLI
 
-Status: Internal device selection and error rendering are implemented for parsed flags. Public commands remain proposed for v0.1.0.
+Status: Internal device selection and error rendering are implemented for parsed flags. The CLI implements `device list`. Other commands remain proposed for v0.1.0.
+
+Run `droidctl device list --help` to see the available options. Options can precede `device list` or follow it.
+Text output prints one row per device in ADB order, with a tab between the serial and state.
+An empty list produces no text and an empty `devices` array in JSON. Listing does not select a target or establish transport continuity.
 
 The CLI can check parsed selection flags and render argument errors before starting ADB.
 The selection helper accepts a discovery source and returns a selected row or renders an error.
