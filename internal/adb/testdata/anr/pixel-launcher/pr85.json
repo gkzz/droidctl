@@ -1,0 +1,95 @@
+{
+  "attributes": {
+    "resource-id": "android:id/parentPanel",
+    "clickable": "false",
+    "bounds": "[70,1040][1010,1462]",
+    "enabled": "true",
+    "class": "android.widget.LinearLayout"
+  },
+  "children": [
+    {
+      "attributes": {
+        "resource-id": "android:id/topPanel",
+        "clickable": "false",
+        "bounds": "[70,1040][1010,1150]",
+        "enabled": "true",
+        "class": "android.widget.LinearLayout"
+      },
+      "children": [
+        {
+          "attributes": {
+            "resource-id": "android:id/title_template",
+            "clickable": "false",
+            "bounds": "[70,1040][1010,1150]",
+            "enabled": "true",
+            "class": "android.widget.LinearLayout"
+          },
+          "children": [
+            {
+              "attributes": {
+                "text": "Pixel Launcher isn't responding",
+                "resource-id": "android:id/alertTitle",
+                "clickable": "false",
+                "bounds": "[133,1087][947,1150]",
+                "enabled": "true",
+                "class": "android.widget.TextView"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "attributes": {
+        "resource-id": "android:id/customPanel",
+        "clickable": "false",
+        "bounds": "[70,1150][1010,1462]",
+        "enabled": "true",
+        "class": "android.widget.FrameLayout"
+      },
+      "children": [
+        {
+          "attributes": {
+            "resource-id": "android:id/custom",
+            "clickable": "false",
+            "bounds": "[70,1150][1010,1462]",
+            "enabled": "true",
+            "class": "android.widget.FrameLayout"
+          },
+          "children": [
+            {
+              "attributes": {
+                "clickable": "false",
+                "bounds": "[70,1150][1010,1462]",
+                "enabled": "true",
+                "class": "android.widget.LinearLayout"
+              },
+              "children": [
+                {
+                  "attributes": {
+                    "text": "Close app",
+                    "resource-id": "android:id/aerr_close",
+                    "clickable": "true",
+                    "bounds": "[70,1189][1010,1315]",
+                    "enabled": "true",
+                    "class": "android.widget.Button"
+                  }
+                },
+                {
+                  "attributes": {
+                    "text": "Wait",
+                    "resource-id": "android:id/aerr_wait",
+                    "clickable": "true",
+                    "bounds": "[70,1315][1010,1441]",
+                    "enabled": "true",
+                    "class": "android.widget.Button"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

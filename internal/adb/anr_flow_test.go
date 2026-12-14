@@ -134,13 +134,17 @@ func launcherANRMarker(dir string) string {
 	return signature.marker()
 }
 
-type launcherSignature struct{ nodes, titles, closeButtons, waitButtons int }
+type launcherSignature struct {
+	nodes, titles, closeButtons, waitButtons int
+	launcherTitle                            bool
+}
 
 func (s *launcherSignature) observe(id, text string) {
 	switch id {
 	case "android:id/alertTitle":
+		s.titles++
 		if strings.ReplaceAll(text, "’", "'") == "Pixel Launcher isn't responding" {
-			s.titles++
+			s.launcherTitle = true
 		}
 	case "android:id/aerr_close":
 		s.closeButtons++
@@ -153,26 +157,44 @@ func (s launcherSignature) marker() string {
 	if s.nodes == 0 || s.titles > 1 || s.closeButtons > 1 || s.waitButtons > 1 {
 		return "unknown"
 	}
-	if s.titles == 1 && s.closeButtons == 1 && s.waitButtons == 1 {
+	if s.launcherTitle && s.closeButtons == 1 && s.waitButtons == 1 {
 		return "candidate"
 	}
-	if s.titles == 1 {
+	if s.launcherTitle {
 		return "unknown"
 	}
 	return "no_match"
 }
 
 func TestANRFailedStepSummary(t *testing.T) {
-	const commands = `[{"metadata":{"status":"WARNED","sequenceNumber":0}},{"metadata":{"status":"FAILED","sequenceNumber":1}}]`
-	const dialog = `{"children":[{"attributes":{"resource-id":"android:id/alertTitle","text":"Pixel Launcher isn't responding"}},{"attributes":{"resource-id":"android:id/aerr_close"}},{"attributes":{"resource-id":"android:id/aerr_wait"}}]}`
+	// Keep only the status and sequence of the four commands from the PR #85 retry.
+	const commands = `[
+  {"metadata":{"status":"COMPLETED","sequenceNumber":0}},
+  {"metadata":{"status":"COMPLETED","sequenceNumber":1}},
+  {"metadata":{"status":"COMPLETED","sequenceNumber":2}},
+  {"metadata":{"status":"FAILED","sequenceNumber":3}}
+ ]`
+	data, err := os.ReadFile("testdata/anr/pixel-launcher/pr85.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialog := string(data)
+	withExtraNode := func(attributes string) string {
+		return `{"children":[` + dialog + `,{"attributes":` + attributes + `}]}`
+	}
 	for _, tc := range []struct{ name, metadata, tree, shot, want string }{
-		{"matched", commands, dialog, "step-002-private.png", "step_screenshot=present step_pixel_launcher_anr=candidate"},
+		{"matched", commands, dialog, "step-004-private.png", "step_screenshot=present step_pixel_launcher_anr=candidate"},
+		{"earlier warning", strings.Replace(commands, "COMPLETED", "WARNED", 1), dialog, "step-004-private.png", "step_screenshot=present step_pixel_launcher_anr=candidate"},
+		{"other app", commands, strings.Replace(dialog, "Pixel Launcher", "System UI", 1), "step-004-private.png", "step_screenshot=present step_pixel_launcher_anr=no_match"},
+		{"conflicting title", commands, withExtraNode(`{"resource-id":"android:id/alertTitle","text":"System UI isn't responding"}`), "step-004-private.png", "step_screenshot=present step_pixel_launcher_anr=unknown"},
+		{"duplicate close", commands, withExtraNode(`{"resource-id":"android:id/aerr_close"}`), "step-004-private.png", "step_screenshot=present step_pixel_launcher_anr=unknown"},
+		{"missing wait", commands, strings.Replace(dialog, "android:id/aerr_wait", "unrelated", 1), "step-004-private.png", "step_screenshot=present step_pixel_launcher_anr=unknown"},
 		{"wrong screenshot", commands, `{"attributes":{"text":"private"}}`, "step-001-private.png", "step_screenshot=unknown step_pixel_launcher_anr=no_match"},
-		{"partial", commands, dialog[:20], "step-002-private.png", "step_screenshot=present step_pixel_launcher_anr=unknown"},
-		{"missing sequence", `[{"metadata":{"status":"FAILED"}}]`, dialog, "step-002-private.png", "step_screenshot=unknown step_pixel_launcher_anr=unknown"},
-		{"duplicate sequence", strings.Replace(commands, ":0", ":1", 1), dialog, "step-002-private.png", "step_screenshot=unknown step_pixel_launcher_anr=unknown"},
-		{"different stem", commands, dialog, "step-002-other.png", "step_screenshot=unknown step_pixel_launcher_anr=unknown"},
-		{"multiple failures", strings.Replace(commands, "WARNED", "FAILED", 1), dialog, "step-002-private.png", "step_screenshot=unknown step_pixel_launcher_anr=unknown"},
+		{"partial", commands, dialog[:20], "step-004-private.png", "step_screenshot=present step_pixel_launcher_anr=unknown"},
+		{"missing sequence", `[{"metadata":{"status":"FAILED"}}]`, dialog, "step-004-private.png", "step_screenshot=unknown step_pixel_launcher_anr=unknown"},
+		{"duplicate sequence", strings.Replace(commands, ":0", ":1", 1), dialog, "step-004-private.png", "step_screenshot=unknown step_pixel_launcher_anr=unknown"},
+		{"different stem", commands, dialog, "step-004-other.png", "step_screenshot=unknown step_pixel_launcher_anr=unknown"},
+		{"multiple failures", strings.Replace(commands, "COMPLETED", "FAILED", 1), dialog, "step-004-private.png", "step_screenshot=unknown step_pixel_launcher_anr=unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -181,7 +203,7 @@ func TestANRFailedStepSummary(t *testing.T) {
 				"maestro-exit-code":                             "37",
 				base + "commands.json":                          tc.metadata,
 				base + "screen-hierarchy/step-001-private.json": dialog,
-				base + "screen-hierarchy/step-002-private.json": tc.tree,
+				base + "screen-hierarchy/step-004-private.json": tc.tree,
 				base + "screenshots/" + tc.shot:                 "private",
 			} {
 				path := filepath.Join(dir, name)

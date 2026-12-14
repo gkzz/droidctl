@@ -1,8 +1,8 @@
 # Pixel Launcher ANR recovery feasibility
 
 [Issue #21](https://github.com/gkzz/droidctl/issues/21) tracks this investigation.
-The original CI failure and its visible dialog are confirmed.
-The Pixel 9 trials passed the Unicode flow. Reproduction of the original dialog, XML-based identification, and manual dismissal remain unverified.
+Two maestro-playground CI jobs showed the Pixel Launcher dialog. The second job supplied a [sanitized Maestro hierarchy](#second-incident-on-the-unicode-retry).
+Controlled reproduction, XML-based identification, and manual dismissal remain unverified.
 
 ## Original incident
 
@@ -39,6 +39,44 @@ The job failed and shut down the emulator. No dismissal or successful recovery i
 [PR #75](https://github.com/gkzz/maestro-playground/pull/75), merged at `0ecd808504036a6ae62e3d8d36b4b3f78602aef5`, later proposed pressing Close app and verifying disappearance before a retry.
 Its description discusses a separate System UI ANR and lists local device E2E as unrun.
 
+## Second incident on the Unicode retry
+
+The [Android 17 English job](https://github.com/gkzz/maestro-playground/actions/runs/49271019225/job/151588983955) in [PR #85](https://github.com/gkzz/maestro-playground/pull/85) failed on December 14, 2026.
+The [workflow at the job revision](https://github.com/gkzz/maestro-playground/blob/21ae7baaaafba613307eb58a4c13c3ffbcb357bc/.github/workflows/e2e.yml) skipped both optional droidctl steps.
+
+| Setting | Evidence |
+| --- | --- |
+| SDK | Android 17, `system-images;android-37.0;google_apis_ps16k;x86_64`, revision 8 from the download name |
+| Emulator | Linux package build `16970787`, Pixel 9 profile, headless SwiftShader, acceleration on, snapshots off |
+| Display and locale | 1080 × 2424 screenshot, `persist.sys.locale=en-US`, English dialog |
+| Flow | Maestro 2.13.0, Unicode, Flutter demo app `com.example.example` launched with cleared state |
+| Unverified | Android build ID and fingerprint, Platform-Tools version, Launcher package version, display density, effective CPU and RAM |
+
+1. The first attempt lost the Maestro device server during `deviceInfo`. The first-attempt log reports gRPC `UNAVAILABLE` and a closed TCP connection.
+2. The wrapper retried once. The retry failed to find `Input/Keyboard` and exited with code 1.
+3. In the `maestro-android-unicode-17-en` artifact, `android-2/commands.json` links the only failed command (sequence 3) to the step 004 PNG and JSON.
+   The command started at 11:11:46 UTC. The job logged the failed tap at 11:12:05 UTC. Exact capture times are unknown.
+
+The screenshot shows the dimmed Flutter home page with the requested button still visible behind the dialog.
+The corresponding Maestro hierarchy omits that button. It contains one of each element below under the same `android:id/parentPanel`.
+
+| Text | Resource ID | Class | Enabled | Clickable |
+| --- | --- | --- | --- | --- |
+| Pixel Launcher isn't responding | `android:id/alertTitle` | `android.widget.TextView` | Yes | No |
+| Close app | `android:id/aerr_close` | `android.widget.Button` | Yes | Yes |
+| Wait | `android:id/aerr_wait` | `android.widget.Button` | Yes | Yes |
+
+The [sanitized fixture](../../internal/adb/testdata/anr/pixel-launcher/pr85.json) retains the panel subtree, text, IDs, classes, bounds, enabled state and clickability.
+It excludes the status bar, other windows and unrelated attributes. The original screenshot and logs stay outside Git.
+The bounds describe this capture only. Never reuse them for input.
+
+The [research test](../../internal/adb/anr_flow_test.go) pairs this panel with the four command statuses and sequence numbers from the retry.
+It uses synthetic filenames and a placeholder for the step 004 screenshot.
+It checks a candidate match, a different app, conflicting titles, duplicate controls and a missing control.
+These are research markers. [Issue #25](https://github.com/gkzz/droidctl/issues/25) still needs evidence for classifying a complete foreground hierarchy.
+The files do not establish when the dialog appeared or whether it caused the first disconnect.
+No ADB hierarchy XML or post-dismissal observation accompanies this step. The [manual procedure](#manual-dismissal-and-outcome) still requires a separate emulator trial.
+
 ## Available environment and results
 
 The local host ran Linux x86-64 under WSL2, with 8 logical CPUs and 7.6 GiB of visible memory.
@@ -49,7 +87,7 @@ A macOS device-validation host was unavailable. droidctl CI runs host checks on 
 
 | Check | Result |
 | --- | --- |
-| Natural reproduction | One Trial E run reproduced the missing `Input/Keyboard` element. The Pixel Launcher ANR remains unverified. |
+| Natural reproduction | One droidctl Trial E run reproduced the missing `Input/Keyboard` element. That trial did not confirm the dialog. |
 | Induced ANR | Zero attempts |
 | Evidence | CI captured screenshots, hierarchies, and logcat on temporary runners. The historical screenshot remains the visual reference. |
 | Manual dismissal | Unverified. No input sent. |
@@ -117,7 +155,7 @@ The trial also checks [Maestro 2.12.1 step artifacts](https://github.com/mobile-
 For a single failed command in `android/commands.json`, the trial adds one to its sequence number to locate the matching step.
 It reports `step_screenshot` for a nonempty PNG file and `step_pixel_launcher_anr` for the JSON hierarchy separately.
 Maestro captures them in sequence. File presence alone cannot confirm screenshot contents.
-The JSON check uses the English title and both Android control IDs. Missing or ambiguous step evidence yields `unknown`.
+The JSON check uses the English title and both Android control IDs. Two or more alert titles yield `unknown` even when only one names Pixel Launcher. Missing or ambiguous step evidence yields `unknown`.
 A candidate requires visual review. A missing match cannot rule out an earlier dialog.
 GitHub-hosted runner storage is temporary. Raw captures and Maestro debug artifacts disappear when the job ends.
 If ANR appears only in CI, its details cannot be recovered from that run. Use the local procedure below to save raw evidence.
@@ -590,6 +628,7 @@ Use those measurements to assess the product timing limits. A successful manual 
 | Historical screenshot | Direct visual observation of the dialog over the demo app |
 | Historical CI log | Direct record of the run, installation, and failed flow step |
 | Upstream Maestro hierarchy metadata | Reported IDs: `android:id/alertTitle`, `android:id/aerr_close`, and `android:id/aerr_wait` |
+| [PR #85 Maestro JSON](#second-incident-on-the-unicode-retry) | Direct observation of the retry dialog and controls, checked against the corresponding screenshot |
 | Observed ADB hierarchy XML | Pending capture. The reported IDs have yet to be verified with `uiautomator dump`. |
 | Synthetic fixture | Generated parser input, including deliberately malformed XML |
 | Static source analysis | Pinned workflow and scripts explain setup and retry behavior |
