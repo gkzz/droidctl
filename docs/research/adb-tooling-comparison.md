@@ -71,7 +71,7 @@ This supports allocation across connection changes. It does not establish a gene
 The [TCP trial](adb-transport-continuity.md#disconnect-during-dispatch) showed why device tracking cannot prevent a pending request from reaching a replacement.
 In [PR #56](https://github.com/gkzz/droidctl/pull/56), serial and local selection agreed for each single-peer control, including ordinary TCP.
 An isolated job must control which peers can appear. The selector cannot enforce that deployment assumption.
-[ADR 0006](../adr/0006-adb-device-identity-model.md) weighs that risk separately for data collection and recovery.
+[Discussion #58](https://github.com/gkzz/droidctl/discussions/58) considers that risk separately for data collection and recovery.
 
 [uia]: https://github.com/appium/appium-uiautomator2-driver/blob/12c0e321dc087aa8d11eaa43b40c915b63db5fd3/lib/driver.ts#L349
 [app-config]: https://github.com/appium/appium-android/blob/d3137223bed94eb610541c7c40e3ba7586622754/packages/adb/lib/adb.ts#L352
