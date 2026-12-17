@@ -35,6 +35,14 @@ Run the child in a separate process group so a terminal interrupt reaches the ca
 The caller closes the server after cleanup. Concurrent calls to `Close` share the same result.
 It accepts transport IDs from 1 through 2⁶⁴ − 1 and checks them on the managed server connection.
 A check confirms that the server selected the transport at that point.
+
+The [session tracker](../../internal/adb/session.go) monitors the selected row with `host:track-devices-l`.
+The first snapshot and each update must contain exactly one row matching the selected serial.
+That row must stay in state `device` with the original transport ID.
+The session ends permanently on a mismatch, a failed selection probe, server exit, tracker failure or cancellation.
+Later session checks fail without opening another socket, even if the same serial and ID return.
+The [host tests](../../internal/adb/session_test.go) use a simulated server. The CLI does not use the tracker yet.
+
 Each future device service must select its transport on the same connection used to send the service request.
 TCP auto-reconnect can keep the same transport ID. A matching ID cannot confirm that a device stayed connected.
 For v0.1.0, any disconnect or reconnect invalidates the device session permanently, even if the same physical device reconnects.
