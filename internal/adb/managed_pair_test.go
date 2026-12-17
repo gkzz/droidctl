@@ -63,7 +63,10 @@ func ObserveManagedPair(t *testing.T, secondEmulator bool, observe func([]Device
 		t.Fatal(err)
 	}
 	connections[0] = peers[0].acceptOffline(t)
-	snapshot(0)
+	during := snapshot(0)
+	if *before[1].TransportID != *during[1].TransportID {
+		t.Fatal("untouched peer changed ID during outage")
+	}
 	waitForSessionLoss(t, ctx, sessions[0], ErrTransportLost)
 	if err := sessions[1].CheckTransport(ctx); err != nil {
 		t.Fatalf("unrelated session during outage: %s", sessionFailureLabel(err))
@@ -113,6 +116,9 @@ func waitForManagedPair(t *testing.T, parent context.Context, server *ManagedSer
 			}
 		}
 		if ready {
+			if *rows[0].TransportID == *rows[1].TransportID {
+				t.Fatal("managed peers share a transport ID")
+			}
 			return rows
 		}
 		select {
