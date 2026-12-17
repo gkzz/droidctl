@@ -167,19 +167,99 @@ func TestTransportSessionStops(t *testing.T) {
 	}
 }
 
-func TestTransportSessionInterruptsPendingCheck(t *testing.T) {
+func TestTransportSessionConcurrentClose(t *testing.T) {
 	server, listener := newManagedTestServer(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	session, tracker := startTestSession(t, ctx, server, listener)
-	defer session.Close()
+
+	closeSessionConcurrently(t, ctx, session, 4)
+	if _, err := readADBString(tracker); !errors.Is(err, io.EOF) {
+		t.Fatalf("tracker read = %v, want EOF", err)
+	}
+	if err := session.CheckTransport(ctx); !errors.Is(err, ErrTransportLost) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("check after concurrent Close = %v", err)
+	}
+}
+
+func closeSessionConcurrently(t *testing.T, ctx context.Context, session *TransportSession, callers int) {
+	t.Helper()
+	start := make(chan struct{})
+	ready := make(chan struct{}, callers)
+	completed := make(chan bool, callers)
+	for range callers {
+		go func() {
+			ready <- struct{}{}
+			<-start
+			session.Close()
+			select {
+			case <-session.Done():
+				completed <- true
+			default:
+				completed <- false
+			}
+		}()
+	}
+	for range callers {
+		<-ready
+	}
+	close(start)
+	for range callers {
+		select {
+		case stopped := <-completed:
+			if !stopped {
+				t.Error("Close returned before tracker shutdown")
+			}
+		case <-ctx.Done():
+			t.Fatal("concurrent Close calls did not finish")
+		}
+	}
+}
+
+func TestTransportSessionInterruptsPendingCheck(t *testing.T) {
+	for _, mode := range []string{"transport loss", "close"} {
+		t.Run(mode, func(t *testing.T) {
+			server, listener := newManagedTestServer(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			session, tracker := startTestSession(t, ctx, server, listener)
+			probe, result := pendingTransportCheck(t, ctx, session, listener)
+			// Leave the probe unanswered so only session shutdown can interrupt it.
+			if mode == "close" {
+				closeSessionConcurrently(t, ctx, session, 1)
+			} else {
+				defer session.Close()
+				if _, err := io.WriteString(tracker, "0000"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			select {
+			case err := <-result:
+				if !errors.Is(err, ErrTransportLost) || errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("pending check = %v", err)
+				}
+				if mode == "close" && !errors.Is(err, context.Canceled) {
+					t.Fatalf("pending check lost cancellation cause: %v", err)
+				}
+			case <-ctx.Done():
+				t.Fatal("pending check did not stop")
+			}
+			if _, err := readADBString(probe); !errors.Is(err, io.EOF) {
+				t.Fatalf("probe read = %v, want EOF", err)
+			}
+		})
+	}
+}
+
+func pendingTransportCheck(t *testing.T, ctx context.Context, session *TransportSession, listener *net.UnixListener) (net.Conn, <-chan error) {
+	t.Helper()
 	result := make(chan error, 1)
 	go func() { result <- session.CheckTransport(ctx) }()
 	probe, err := listener.Accept()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = probe.Close() }()
+	t.Cleanup(func() { _ = probe.Close() })
 	deadline, _ := ctx.Deadline()
 	if err := probe.SetDeadline(deadline); err != nil {
 		t.Fatal(err)
@@ -187,18 +267,7 @@ func TestTransportSessionInterruptsPendingCheck(t *testing.T) {
 	if request, err := readADBString(probe); err != nil || request != "host:transport-id:9" {
 		t.Fatalf("probe = %q, %v", request, err)
 	}
-	// Leave the selection unanswered when the selected row disappears.
-	if _, err := io.WriteString(tracker, "0000"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-result:
-		if !errors.Is(err, ErrTransportLost) || errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("pending check = %v", err)
-		}
-	case <-ctx.Done():
-		t.Fatal("pending check did not stop")
-	}
+	return probe, result
 }
 
 func TestTransportSessionRejectsInvalidSelection(t *testing.T) {
