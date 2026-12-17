@@ -30,7 +30,7 @@ func TestManagedTransportSessionLoopback(t *testing.T) {
 	}
 	defer func() {
 		if err := server.Close(); err != nil {
-			t.Error(err)
+			t.Errorf("managed server shutdown failed (%s)", sessionFailureLabel(err))
 		}
 	}()
 	devices, err := server.ListDevices(ctx)
@@ -104,20 +104,27 @@ func TestManagedTransportSessionLoopback(t *testing.T) {
 
 func waitForSessionLoss(t *testing.T, ctx context.Context, session *TransportSession, cause error) {
 	t.Helper()
+	if err := sessionLossError(ctx, session, cause); err != nil {
+		t.Fatalf("session loss check failed: %s, want %s", sessionFailureLabel(err), sessionFailureLabel(cause))
+	}
+}
+
+func sessionLossError(ctx context.Context, session *TransportSession, cause error) error {
 	select {
 	case <-session.Done():
 	case <-ctx.Done():
-		t.Fatal("tracker did not stop:", ctx.Err())
+		return ctx.Err()
 	}
-	if ctx.Err() != nil {
-		t.Fatal(ctx.Err())
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := context.Cause(session.ctx); !errors.Is(err, cause) {
-		t.Fatalf("tracker stopped with %s, want %s", sessionFailureLabel(err), sessionFailureLabel(cause))
+		return errors.Join(errors.New("unexpected tracker shutdown"), err)
 	}
 	if err := session.CheckTransport(ctx); !errors.Is(err, ErrTransportLost) || !errors.Is(err, cause) {
-		t.Fatalf("check after shutdown = %s, want transport loss with %s", sessionFailureLabel(err), sessionFailureLabel(cause))
+		return errors.Join(errors.New("unexpected probe result after shutdown"), err)
 	}
+	return nil
 }
 
 // Managed server errors can carry raw ADB stderr. Only log fixed labels.
@@ -125,6 +132,8 @@ func sessionFailureLabel(err error) string {
 	switch {
 	case err == nil:
 		return "no error"
+	case errors.Is(err, errUnexpectedAVD):
+		return "unexpected AVD transport"
 	case errors.Is(err, ErrManagedServerLost):
 		return "server lost"
 	case errors.Is(err, context.DeadlineExceeded):
@@ -152,6 +161,7 @@ func TestSessionFailureLabel(t *testing.T) {
 		want string
 	}{
 		{"tracker", serverExit, "server lost"},
+		{"unexpected AVD", errUnexpectedAVD, "unexpected AVD transport"},
 		{"probe", errors.Join(ErrTransportLost, serverExit), "server lost"},
 		{"canceled", errors.Join(ErrTransportLost, context.Canceled), "canceled"},
 		{"EOF", io.EOF, "unexpected EOF"},

@@ -41,12 +41,14 @@ func TestManagedAVDObservation(t *testing.T) {
 	}
 }
 
+var errUnexpectedAVD = errors.New("unexpected transport on the managed server")
+
 func managedAVDObserved(rows []Device, online bool) (bool, error) {
 	if len(rows) == 0 {
 		return !online, nil
 	}
 	if len(rows) != 1 || rows[0].Serial != researchSerial {
-		return false, errors.New("unexpected transport on the managed server")
+		return false, errUnexpectedAVD
 	}
 	d := rows[0]
 	if d.State != "device" {
@@ -58,26 +60,25 @@ func managedAVDObserved(rows []Device, online bool) (bool, error) {
 	return online, nil
 }
 
-func waitForManagedAVD(t *testing.T, ctx context.Context, server *ManagedServer, online bool) Device {
-	t.Helper()
+func waitForManagedAVD(ctx context.Context, server *ManagedServer, online bool) (Device, error) {
 	for {
 		rows, err := server.ListDevices(ctx)
 		if err != nil {
-			t.Fatalf("managed discovery failed (online=%t): %s", online, sessionFailureLabel(err))
+			return Device{}, err
 		}
 		observed, err := managedAVDObserved(rows, online)
 		if err != nil {
-			t.Fatal(err)
+			return Device{}, err
 		}
 		if observed {
 			if online {
-				return rows[0]
+				return rows[0], nil
 			}
-			return Device{}
+			return Device{}, nil
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("waiting for managed AVD (online=%t): %v", online, ctx.Err())
+			return Device{}, ctx.Err()
 		case <-time.After(time.Second):
 		}
 	}
@@ -101,17 +102,23 @@ func TestManagedAVDSessionShutdown(t *testing.T) {
 	}
 	defer func() {
 		if err := server.Close(); err != nil {
-			t.Error(err)
+			t.Errorf("managed server shutdown failed (%s)", sessionFailureLabel(err))
 		}
 	}()
-	verifyManagedAVDShutdown(t, t.Context(), server, boot.stopEmulator)
+	if err := verifyManagedAVDShutdown(t, t.Context(), server, boot.stopEmulator); err != nil {
+		t.Fatalf("managed AVD experiment failed (%s)", sessionFailureLabel(err))
+	}
+	t.Log("AVD stopped, session invalidated and managed discovery returned no transports")
 }
 
-func verifyManagedAVDShutdown(t *testing.T, parent context.Context, server *ManagedServer, stopEmulator func()) {
+func verifyManagedAVDShutdown(t *testing.T, parent context.Context, server *ManagedServer, stopEmulator func()) error {
 	t.Helper()
 	discovery, cancel := context.WithTimeout(parent, 90*time.Second)
 	defer cancel()
-	selected := waitForManagedAVD(t, discovery, server, true)
+	selected, err := waitForManagedAVD(discovery, server, true)
+	if err != nil {
+		return err
+	}
 	t.Logf("managed discovery: %s transport_id:%d", selected.Serial, *selected.TransportID)
 	ctx, stop := context.WithTimeout(parent, 60*time.Second)
 	defer stop()
@@ -127,67 +134,112 @@ func verifyManagedAVDShutdown(t *testing.T, parent context.Context, server *Mana
 	if t.Failed() {
 		t.FailNow()
 	}
-	waitForSessionLoss(t, ctx, session, ErrTransportLost)
-	waitForManagedAVD(t, ctx, server, false)
-	t.Log("AVD stopped, session invalidated and managed discovery returned no transports")
+	if err := sessionLossError(ctx, session, ErrTransportLost); err != nil {
+		return err
+	}
+	_, err = waitForManagedAVD(ctx, server, false)
+	return err
 }
 
-// Exercise the entire managed phase with a simulated server and no AVD.
+// Exercise the managed phase with a simulated server and no AVD.
 func TestManagedAVDShutdownProtocol(t *testing.T) {
-	server, listener := newManagedTestServer(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	const rows = researchSerial + "\tdevice transport_id:42\n"
-	stopped := make(chan struct{})
-	done := make(chan struct{})
-	deadline, _ := ctx.Deadline()
-	if err := listener.SetDeadline(deadline); err != nil {
-		t.Fatal(err)
+	const online = researchSerial + "\tdevice transport_id:42\n"
+	const offline = researchSerial + "\toffline transport_id:42\n"
+	const other = "emulator-5556\tdevice transport_id:43\n"
+	for _, tc := range []struct {
+		name       string
+		initial    []string
+		trackerEOF bool
+		after      []string
+		want       error
+	}{
+		{"empty", []string{online}, false, []string{""}, nil},
+		{"tracker EOF", []string{online}, true, nil, io.EOF},
+		{"offline persists", []string{online}, false, []string{offline}, context.DeadlineExceeded},
+		{"offline then empty", []string{online}, false, []string{offline, ""}, nil},
+		{"extra device during discovery", []string{offline, online + other}, false, nil, errUnexpectedAVD},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, listener := newManagedTestServer(t)
+			timeout := 4 * time.Second
+			if tc.want == context.DeadlineExceeded {
+				// Expire while waiting for the next one-second discovery poll.
+				timeout = 750 * time.Millisecond
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), timeout)
+			stopped := make(chan struct{})
+			done := make(chan struct{})
+			deadline, _ := ctx.Deadline()
+			if err := listener.SetDeadline(deadline); err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+			go func() {
+				defer close(done)
+				for _, rows := range tc.initial {
+					if err := serveADBTestRequest(listener, deadline, "host:devices-l", adbTestFrame("OKAY", rows)); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+				if tc.want == errUnexpectedAVD {
+					return
+				}
+				tracker, err := listener.Accept()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer func() { _ = tracker.Close() }()
+				if err := tracker.SetDeadline(deadline); err != nil {
+					t.Error(err)
+					return
+				}
+				if got, err := readADBString(tracker); err != nil || got != "host:track-devices-l" {
+					t.Errorf("tracker request = %q, %v", got, err)
+					return
+				}
+				if _, err := io.WriteString(tracker, adbTestFrame("OKAY", online)); err != nil {
+					t.Error(err)
+					return
+				}
+				if err := serveADBTestRequest(listener, deadline, "host:transport-id:42", "OKAY"); err != nil {
+					t.Error(err)
+					return
+				}
+				select {
+				case <-stopped:
+				case <-ctx.Done():
+					t.Error("timed out before simulated shutdown")
+					return
+				}
+				if tc.trackerEOF {
+					return
+				}
+				if _, err := io.WriteString(tracker, "0000"); err != nil {
+					t.Error(err)
+					return
+				}
+				for _, rows := range tc.after {
+					if err := serveADBTestRequest(listener, deadline, "host:devices-l", adbTestFrame("OKAY", rows)); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+			}()
+			defer func() {
+				cancel()
+				<-done
+			}()
+			err := verifyManagedAVDShutdown(t, ctx, server, func() {
+				if tc.want == errUnexpectedAVD {
+					t.Error("stopped emulator despite ambiguous discovery")
+				}
+				close(stopped)
+			})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("shutdown error = %s, want %s", sessionFailureLabel(err), sessionFailureLabel(tc.want))
+			}
+		})
 	}
-	go func() {
-		defer close(done)
-		if err := serveADBTestRequest(listener, deadline, "host:devices-l", adbTestFrame("OKAY", rows)); err != nil {
-			t.Error(err)
-			return
-		}
-		tracker, err := listener.Accept()
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		defer func() { _ = tracker.Close() }()
-		if err := tracker.SetDeadline(deadline); err != nil {
-			t.Error(err)
-			return
-		}
-		if got, err := readADBString(tracker); err != nil || got != "host:track-devices-l" {
-			t.Errorf("tracker request = %q, %v", got, err)
-			return
-		}
-		if _, err := io.WriteString(tracker, adbTestFrame("OKAY", rows)); err != nil {
-			t.Error(err)
-			return
-		}
-		if err := serveADBTestRequest(listener, deadline, "host:transport-id:42", "OKAY"); err != nil {
-			t.Error(err)
-			return
-		}
-		select {
-		case <-stopped:
-		case <-ctx.Done():
-			return
-		}
-		if _, err := io.WriteString(tracker, "0000"); err != nil {
-			t.Error(err)
-			return
-		}
-		if err := serveADBTestRequest(listener, deadline, "host:devices-l", "OKAY0000"); err != nil {
-			t.Error(err)
-		}
-	}()
-	defer func() {
-		cancel()
-		<-done
-	}()
-	verifyManagedAVDShutdown(t, ctx, server, func() { close(stopped) })
 }
