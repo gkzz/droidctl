@@ -277,8 +277,26 @@ Record the run URL, commit, ADB build and SHA-256, system image revision, emulat
 4. Stop the owned AVD. Require the tracker to report transport loss, the original session to reject another probe and managed discovery to return an empty list. An offline row still counts as present.
 
 The 60-second shutdown budget includes tracker startup and selection. A timeout or tracker EOF alone leaves the result inconclusive and fails the test.
-The host tests simulate the managed phase. A hosted run is still needed to verify automatic discovery and shutdown on Android 17.
-This experiment leaves simultaneous server access and disconnect during service dispatch unverified.
+
+#### Android 17 shutdown result
+
+The [December 17, 2026 hosted test](https://github.com/gkzz/droidctl/actions/runs/50079670576/job/154396677104) passed in 50.45 seconds at commit `05d6fb0`.
+The dedicated TCP server reported `emulator-5554` first offline, then online with transport ID `1`. Android reported `sys.boot_completed=1`.
+After the TCP server stopped, the managed server discovered the running AVD on its private Unix listener and selected ID `1`.
+The two servers assigned IDs independently. The matching numbers do not establish connection continuity.
+
+After the AVD stopped, the tracker reported transport loss, the original session rejected another probe and managed discovery returned no transports.
+This single run leaves simultaneous server access and disconnect during service dispatch unverified.
+
+| Environment | Recorded value |
+| --- | --- |
+| Runner | Ubuntu 24.04 x86-64, image `20261129.29.1` |
+| Platform-Tools | `37.0.3-16887417`, ADB SHA-256 `7c8042370cb04ad0f6ead179174d8cc52f119ffbcafdefe6db9a4db49b731f95` |
+| Emulator | `37.3.10.0`, build `16970787` |
+| System image | `system-images;android-37.0;google_apis_ps16k;x86_64`, revision 7 |
+| AVD | SDK default profile, 320 × 640 at 160 dpi. Launch arguments requested four cores, 2048 MiB of RAM and `swiftshader_indirect`. |
+| Android | API 37, build `CE2A.260420.051.A3`, fingerprint `google/sdk_gphone16k_x86_64/emu64xa16k:17/CE2A.260420.051.A3/16571990:userdebug/dev-keys` |
+| Locale | `ro.product.locale=en-US`, empty `persist.sys.locale`. The effective UI locale remains unverified. |
 
 ### Dedicated Linux emulator workflow
 
