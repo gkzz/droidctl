@@ -23,6 +23,31 @@ Each probe started its own foreground ADB server with an inherited Unix listener
 | Host transport metadata | Both ordinary TCP and explicit emulator registration returned `unknown` for `get-devpath`. The `host:transport-local` selector accepted each as the sole transport. | The probe used synthetic peers. These responses cannot distinguish the two registration paths. |
 | Isolated server lifetimes | Two private servers answered `host:version`. One child still answered after its test parent received SIGKILL. The other server answered after the test stopped the orphan. | The test supervisor reaped both children. USB ownership and physical device discovery were outside this probe. |
 
+### Managed session shutdown and TCP reconnect
+
+The [session probe](../../internal/adb/session_research_test.go) uses the installed ADB server, a private Unix listener and a synthetic TCP peer.
+It uses a temporary Android home and disables automatic mDNS connections and emulator scanning to isolate the peer.
+Run it on a Linux host without attached Android devices or running emulators.
+From the repository root, with Go and Platform-Tools on `PATH`, run the following commands.
+
+```sh
+adb version
+sha256sum "$(command -v adb)"
+DROIDCTL_ADB_LOOPBACK=session go test -race -count=5 -v -timeout 2m ./internal/adb -run '^TestManagedTransportSessionLoopback$'
+```
+
+For a hosted run, select `session` in the [ADB emulator research workflow](../../.github/workflows/adb-emulator-research.yml).
+This runs the probe once without starting an emulator. The default `emulator` option runs the separate AVD experiment.
+
+All five local runs passed with the Go race detector on Linux x86-64 (WSL2) using Platform-Tools 37.0.1 build `15733141`.
+The ADB binary had SHA-256 `a902be8f45c6c62e76c9efaf6947a0fa747c9cabd89a2ac8e0d16ecb30b3ed01`.
+
+- Canceling the caller stopped the first tracker. Four concurrent `Close` calls waited for the second tracker to stop.
+- The third session observed transport loss. After automatic TCP reconnect, ADB still reported ID `1`.
+- The original session rejected a probe, while a fresh selection of ID `1` succeeded on the same server.
+
+The probe sends no device service requests. It leaves Android behavior and routing during dispatch unverified.
+
 ### Reproduce the TCP probe
 
 Use a Linux test environment without attached Android devices or running emulators.

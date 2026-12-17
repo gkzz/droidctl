@@ -2,12 +2,48 @@ name: ADB emulator research
 
 on:
   workflow_dispatch:
+    inputs:
+      experiment:
+        description: Choose the transport experiment
+        type: choice
+        default: emulator
+        options:
+          - emulator
+          - session
 
 permissions:
   contents: read
 
 jobs:
+  transport-session-loopback:
+    if: inputs.experiment == 'session'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-mise
+      - name: Install Go
+        run: mise install --locked go
+      - name: Install Platform-Tools
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install platform-tools
+      - name: Record ADB build
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb version
+          sha256sum "$(command -v adb)"
+      - name: Verify transport session invalidation
+        env:
+          DROIDCTL_ADB_LOOPBACK: session
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          mise exec -- go test -race -count=1 -v -timeout 2m ./internal/adb \
+            -run '^TestManagedTransportSessionLoopback$'
+
   transport-continuity:
+    if: inputs.experiment == 'emulator'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
