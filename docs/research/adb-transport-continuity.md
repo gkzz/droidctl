@@ -463,6 +463,35 @@ Repeat with two emulators and include a case with one offline row.
 For each successful selection, require the client to reject the operation before sending any device service request.
 Verify that neither peer receives a request. Keep the single-peer controls to test classification independently.
 
+#### Selection and session loss with two synthetic peers
+
+Run the [mixed transport test](../../internal/adb/mixed_research_test.go) with the [isolated Linux setup](#reproduce-the-tcp-probe) or select `mixed` in the ADB emulator research workflow.
+
+```sh
+DROIDCTL_ADB_LOOPBACK=mixed go test -race -count=1 -v -timeout 2m ./internal/adb -run '^TestManagedMixedTransports$'
+```
+
+On WSL2 (x86-64), the private server ran Platform-Tools 37.0.1, build 15733141.
+The ADB executable had SHA-256 `a902be8f45c6c62e76c9efaf6947a0fa747c9cabd89a2ac8e0d16ecb30b3ed01`.
+We could not link this binary to the reviewed AOSP revision.
+
+The first synthetic peer registered as an emulator. The second registered as either an ordinary TCP peer or another emulator.
+We disconnected the first peer and delayed its next handshake. Both configurations produced the same discovery results.
+
+| Phase | First peer (state and ID) | Second peer (state and ID) |
+| --- | --- | --- |
+| Before disconnect | device, 1 | device, 2 |
+| Waiting for handshake | offline, 3 | device, 2 |
+| After handshake | device, 3 | device, 2 |
+
+Implicit selection reported both serials as ambiguous throughout. Explicit selection succeeded for each online serial and rejected the offline serial as unusable.
+The first session stayed invalid after reconnection. The second session passed every selection probe.
+The observed IDs do not guarantee connection continuity.
+
+Neither peer received an `OPEN` packet during the observation windows.
+These host probes did not exercise device operations or verify the proposed rejection before dispatch.
+Device operations remain disabled. We did not test Android devices, USB transports, or loss of the ordinary TCP peer.
+
 #### Registration signals on the private server
 
 **Decision for #15:** Reject the tested signals. Matching the selected ID against the local selector accepts ordinary TCP.

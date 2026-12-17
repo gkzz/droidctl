@@ -11,13 +11,14 @@ on:
           - emulator
           - session
           - managed-avd
+          - mixed
 
 permissions:
   contents: read
 
 jobs:
   transport-session-loopback:
-    if: inputs.experiment == 'session'
+    if: inputs.experiment == 'session' || inputs.experiment == 'mixed'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -36,12 +37,21 @@ jobs:
           adb version
           sha256sum "$(command -v adb)"
       - name: Verify transport session invalidation
+        if: inputs.experiment == 'session'
         env:
           DROIDCTL_ADB_LOOPBACK: session
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           mise exec -- go test -race -count=1 -v -timeout 2m ./internal/adb \
             -run '^TestManagedTransportSessionLoopback$'
+      - name: Verify device selection with mixed transports
+        if: inputs.experiment == 'mixed'
+        env:
+          DROIDCTL_ADB_LOOPBACK: mixed
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          mise exec -- go test -race -count=1 -v -timeout 2m ./internal/adb \
+            -run '^TestManagedMixedTransports$'
 
   transport-continuity:
     if: inputs.experiment == 'emulator' || inputs.experiment == 'managed-avd'

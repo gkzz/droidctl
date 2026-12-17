@@ -15,36 +15,11 @@ func TestManagedTransportSessionLoopback(t *testing.T) {
 	if os.Getenv("DROIDCTL_ADB_LOOPBACK") != "session" {
 		t.Skip("requires an isolated host and session loopback mode")
 	}
-	// Keep generated keys and automatic discovery away from the user's devices.
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("ANDROID_USER_HOME", home)
-	t.Setenv("ADB_MDNS_AUTO_CONNECT", "")
-	t.Setenv("ADB_LOCAL_TRANSPORT_MAX_PORT", "0")
-
-	ctx, cancel := context.WithTimeout(researchInterruptContext(t), 45*time.Second)
-	defer cancel()
-	server, err := StartManagedServer(ctx, Config{})
-	if err != nil {
-		t.Fatalf("managed server startup: %s", sessionFailureLabel(err))
-	}
-	defer func() {
-		if err := server.Close(); err != nil {
-			t.Errorf("managed server shutdown failed (%s)", sessionFailureLabel(err))
-		}
-	}()
-	devices, err := server.ListDevices(ctx)
-	if err != nil {
-		t.Fatalf("managed discovery: %s", sessionFailureLabel(err))
-	}
-	if len(devices) != 0 {
-		t.Fatal("expected an empty managed server")
-	}
-
+	ctx, server := startManagedLoopback(t)
 	p := newLoopbackPeer(t, ctx, server.socket)
 	first := p.connect(t, false)
 	id := p.waitDevice(t, true)
-	devices, err = server.ListDevices(ctx)
+	devices, err := server.ListDevices(ctx)
 	if err != nil {
 		t.Fatalf("managed discovery: %s", sessionFailureLabel(err))
 	}
@@ -100,6 +75,37 @@ func TestManagedTransportSessionLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("TCP reconnect retained ID %d. The original session rejected it and fresh selection succeeded.", id)
+}
+
+func startManagedLoopback(t *testing.T) (context.Context, *ManagedServer) {
+	t.Helper()
+	// Keep generated keys and automatic discovery away from the user's devices.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ANDROID_USER_HOME", home)
+	t.Setenv("ADB_MDNS_AUTO_CONNECT", "")
+	t.Setenv("ADB_LOCAL_TRANSPORT_MAX_PORT", "0")
+
+	ctx, cancel := context.WithTimeout(researchInterruptContext(t), 45*time.Second)
+	t.Cleanup(cancel)
+	server, err := StartManagedServer(ctx, Config{})
+	if err != nil {
+		t.Fatalf("managed server startup: %s", sessionFailureLabel(err))
+	}
+	t.Cleanup(func() {
+		if err := server.Close(); err != nil {
+			t.Errorf("managed server shutdown failed (%s)", sessionFailureLabel(err))
+		}
+	})
+	devices, err := server.ListDevices(ctx)
+	if err != nil {
+		t.Fatalf("managed discovery: %s", sessionFailureLabel(err))
+	}
+	if len(devices) != 0 {
+		t.Fatal("expected an empty managed server")
+	}
+
+	return ctx, server
 }
 
 func waitForSessionLoss(t *testing.T, ctx context.Context, session *TransportSession, cause error) {
