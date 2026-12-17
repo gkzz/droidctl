@@ -3,6 +3,7 @@ package adb
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ func TestManagedTransportSessionLoopback(t *testing.T) {
 	defer cancel()
 	server, err := StartManagedServer(ctx, Config{})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("managed server startup: %s", sessionFailureLabel(err))
 	}
 	defer func() {
 		if err := server.Close(); err != nil {
@@ -34,7 +35,7 @@ func TestManagedTransportSessionLoopback(t *testing.T) {
 	}()
 	devices, err := server.ListDevices(ctx)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("managed discovery: %s", sessionFailureLabel(err))
 	}
 	if len(devices) != 0 {
 		t.Fatal("expected an empty managed server")
@@ -45,7 +46,7 @@ func TestManagedTransportSessionLoopback(t *testing.T) {
 	id := p.waitDevice(t, true)
 	devices, err = server.ListDevices(ctx)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("managed discovery: %s", sessionFailureLabel(err))
 	}
 	if len(devices) != 1 || devices[0].Serial != p.serial || devices[0].TransportID == nil || *devices[0].TransportID != id {
 		t.Fatal("managed discovery did not identify the synthetic peer")
@@ -55,11 +56,11 @@ func TestManagedTransportSessionLoopback(t *testing.T) {
 		t.Helper()
 		session, err := server.TrackTransport(parent, selected)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("tracker startup: %s", sessionFailureLabel(err))
 		}
 		t.Cleanup(session.Close)
 		if err := session.CheckTransport(ctx); err != nil {
-			t.Fatal(err)
+			t.Fatalf("transport selection: %s", sessionFailureLabel(err))
 		}
 		return session
 	}
@@ -81,7 +82,7 @@ func TestManagedTransportSessionLoopback(t *testing.T) {
 	}
 	// Invalidation can precede Done while the tracker cleans up.
 	if err := original.err(); err != nil {
-		t.Fatalf("session ended before TCP disconnect: %v", err)
+		t.Fatalf("session ended before TCP disconnect: %s", sessionFailureLabel(err))
 	}
 	if err := first.Close(); err != nil {
 		t.Fatal(err)
@@ -93,7 +94,7 @@ func TestManagedTransportSessionLoopback(t *testing.T) {
 	waitForSessionLoss(t, ctx, original, ErrTransportLost)
 	// A fresh selection is a control for ID retention, never a session retry.
 	if err := server.CheckTransport(ctx, &id); err != nil {
-		t.Fatalf("fresh selection: %v", err)
+		t.Fatalf("fresh selection: %s", sessionFailureLabel(err))
 	}
 	if err := checkNoOpen(replacement); err != nil {
 		t.Fatal(err)
@@ -112,9 +113,57 @@ func waitForSessionLoss(t *testing.T, ctx context.Context, session *TransportSes
 		t.Fatal(ctx.Err())
 	}
 	if err := context.Cause(session.ctx); !errors.Is(err, cause) {
-		t.Fatalf("tracker stopped with %v, want %v", err, cause)
+		t.Fatalf("tracker stopped with %s, want %s", sessionFailureLabel(err), sessionFailureLabel(cause))
 	}
 	if err := session.CheckTransport(ctx); !errors.Is(err, ErrTransportLost) || !errors.Is(err, cause) {
-		t.Fatalf("check after shutdown = %v, want transport loss with %v", err, cause)
+		t.Fatalf("check after shutdown = %s, want transport loss with %s", sessionFailureLabel(err), sessionFailureLabel(cause))
+	}
+}
+
+// Managed server errors can carry raw ADB stderr. Only log fixed labels.
+func sessionFailureLabel(err error) string {
+	switch {
+	case err == nil:
+		return "no error"
+	case errors.Is(err, ErrManagedServerLost):
+		return "server lost"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline exceeded"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, io.EOF):
+		return "unexpected EOF"
+	case errors.Is(err, ErrTransportLost):
+		return "transport lost"
+	default:
+		return "unknown error"
+	}
+}
+
+func TestSessionFailureLabel(t *testing.T) {
+	var stderr managedStderr
+	if _, err := stderr.Write([]byte("synthetic-private-value")); err != nil {
+		t.Fatal(err)
+	}
+	serverExit := stderr.withDiagnostic(ErrManagedServerLost)
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"tracker", serverExit, "server lost"},
+		{"probe", errors.Join(ErrTransportLost, serverExit), "server lost"},
+		{"canceled", errors.Join(ErrTransportLost, context.Canceled), "canceled"},
+		{"EOF", io.EOF, "unexpected EOF"},
+		{"timeout", context.DeadlineExceeded, "deadline exceeded"},
+		{"transport", ErrTransportLost, "transport lost"},
+		{"unknown", stderr.withDiagnostic(nil), "unknown error"},
+		{"success", nil, "no error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sessionFailureLabel(tc.err); got != tc.want {
+				t.Errorf("unexpected diagnostic label, want %q", tc.want)
+			}
+		})
 	}
 }

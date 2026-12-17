@@ -32,6 +32,54 @@ func TestEmulatorTransportContinuity(t *testing.T) {
 	if avd == "" {
 		t.Skip("requires a dedicated AVD and disposable Linux host")
 	}
+	boot := bootResearchAVD(t, avd)
+	firstID := boot.id
+	t.Logf("get-devpath = %q", researchQuery(t, fmt.Sprintf("host-transport-id:%d:get-devpath", firstID)))
+	localSocket := openResearchSocket(t)
+	t.Logf("local transport selection = %v", sendADBRequest(localSocket, "host:transport-local"))
+	_ = localSocket.Close()
+
+	firstSocket := selectResearchTransport(t, firstID)
+	avdRestartStart := time.Now()
+	boot.stopEmulator()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if device, present := researchDevice(t); !present {
+			t.Log("after AVD shutdown: no transports")
+			break
+		} else {
+			t.Logf("waiting for AVD disconnect: state=%s", device.State)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("transport remained after stopping the AVD")
+		}
+		time.Sleep(time.Second)
+	}
+
+	startResearchEmulator(t, avd)
+	secondID := waitForResearchDevice(t, t.Context(), "AVD restart", 5*time.Minute, true)
+	avdRestartDuration := time.Since(avdRestartStart)
+	reportResearchContinuity(t, "AVD restart", firstSocket, firstID, secondID)
+	checkResearchIdleControl(t, "AVD restart", secondID, avdRestartDuration)
+
+	secondSocket := selectResearchTransport(t, secondID)
+	serverRestartStart := time.Now()
+	boot.stopServer()
+	startResearchServer(t, boot.socket)
+	replacementID := waitForResearchDevice(t, t.Context(), "ADB server restart", 90*time.Second, false)
+	serverRestartDuration := time.Since(serverRestartStart)
+	reportResearchContinuity(t, "ADB server restart", secondSocket, secondID, replacementID)
+	checkResearchIdleControl(t, "ADB server restart", replacementID, serverRestartDuration)
+}
+
+type researchBoot struct {
+	socket                   *os.File
+	stopServer, stopEmulator func()
+	id                       uint64
+}
+
+func bootResearchAVD(t *testing.T, avd string) researchBoot {
+	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Fatal("the research AVD requires Linux")
 	}
@@ -65,42 +113,7 @@ func TestEmulatorTransportContinuity(t *testing.T) {
 	} {
 		t.Logf("%s=%q", name, researchProperty(t, firstID, name))
 	}
-	t.Logf("get-devpath = %q", researchQuery(t, fmt.Sprintf("host-transport-id:%d:get-devpath", firstID)))
-	localSocket := openResearchSocket(t)
-	t.Logf("local transport selection = %v", sendADBRequest(localSocket, "host:transport-local"))
-	_ = localSocket.Close()
-
-	firstSocket := selectResearchTransport(t, firstID)
-	avdRestartStart := time.Now()
-	stopEmulator()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		if device, present := researchDevice(t); !present {
-			t.Log("after AVD shutdown: no transports")
-			break
-		} else {
-			t.Logf("waiting for AVD disconnect: state=%s", device.State)
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("transport remained after stopping the AVD")
-		}
-		time.Sleep(time.Second)
-	}
-
-	startResearchEmulator(t, avd)
-	secondID := waitForResearchDevice(t, t.Context(), "AVD restart", 5*time.Minute, true)
-	avdRestartDuration := time.Since(avdRestartStart)
-	reportResearchContinuity(t, "AVD restart", firstSocket, firstID, secondID)
-	checkResearchIdleControl(t, "AVD restart", secondID, avdRestartDuration)
-
-	secondSocket := selectResearchTransport(t, secondID)
-	serverRestartStart := time.Now()
-	stopServer()
-	startResearchServer(t, socket)
-	replacementID := waitForResearchDevice(t, t.Context(), "ADB server restart", 90*time.Second, false)
-	serverRestartDuration := time.Since(serverRestartStart)
-	reportResearchContinuity(t, "ADB server restart", secondSocket, secondID, replacementID)
-	checkResearchIdleControl(t, "ADB server restart", replacementID, serverRestartDuration)
+	return researchBoot{socket: socket, stopServer: stopServer, stopEmulator: stopEmulator, id: firstID}
 }
 
 func startResearchServer(t *testing.T, socket *os.File) func() {

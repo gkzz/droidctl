@@ -10,6 +10,7 @@ on:
         options:
           - emulator
           - session
+          - managed-avd
 
 permissions:
   contents: read
@@ -43,7 +44,7 @@ jobs:
             -run '^TestManagedTransportSessionLoopback$'
 
   transport-continuity:
-    if: inputs.experiment == 'emulator'
+    if: inputs.experiment == 'emulator' || inputs.experiment == 'managed-avd'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -64,7 +65,22 @@ jobs:
           android-user-home: ${{ runner.temp }}/android-research
           install-sdk: "true"
       - name: Observe transport continuity
+        if: inputs.experiment == 'emulator'
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           DROIDCTL_RESEARCH_AVD="$AVD_NAME" mise exec -- go test ./internal/adb \
             -run '^TestEmulatorTransportContinuity$' -count=1 -v -timeout 25m
+      - name: Record ADB build for managed AVD session test
+        if: inputs.experiment == 'managed-avd'
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          adb version
+          sha256sum "$(command -v adb)"
+      - name: Verify managed AVD session shutdown
+        if: inputs.experiment == 'managed-avd'
+        env:
+          DROIDCTL_MANAGED_RESEARCH_AVD: ${{ env.AVD_NAME }}
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          mise exec -- go test -race ./internal/adb \
+            -run '^TestManagedAVDSessionShutdown$' -count=1 -v -timeout 15m

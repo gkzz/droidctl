@@ -265,9 +265,24 @@ This probe used a dedicated Windows ADB server with a TCP listener and explicitl
 Coexistence with a managed Unix listener, rediscovery without an observed gap, and disconnect during request dispatch still need verification.
 Before enabling device operations, establish how the managed server can identify an eligible local emulator transport independently of its serial.
 
+### Managed session shutdown on a Linux emulator
+
+Select `managed-avd` in [ADB emulator research](../../.github/workflows/adb-emulator-research.yml) on a disposable GitHub-hosted runner.
+The [shutdown experiment](../../internal/adb/managed_avd_research_test.go) shares the [Linux emulator setup](#dedicated-linux-emulator-workflow) through first boot.
+Record the run URL, commit, ADB build and SHA-256, system image revision, emulator configuration, Android build and locale.
+
+1. Stop the dedicated TCP ADB server while the AVD stays running. Start a managed ADB server on a private Unix listener.
+2. Allow 90 seconds for the managed server to discover `emulator-5554` online. Reject extra rows, unexpected serials and missing or invalid online transport IDs.
+3. Start a tracker and probe the ID from managed discovery. The ID from the first server has no authority on the second server.
+4. Stop the owned AVD. Require the tracker to report transport loss, the original session to reject another probe and managed discovery to return an empty list. An offline row still counts as present.
+
+The 60-second shutdown budget includes tracker startup and selection. A timeout or tracker EOF alone leaves the result inconclusive and fails the test.
+The host tests simulate the managed phase. A hosted run is still needed to verify automatic discovery and shutdown on Android 17.
+This experiment leaves simultaneous server access and disconnect during service dispatch unverified.
+
 ### Dedicated Linux emulator workflow
 
-Run [ADB emulator research](../../.github/workflows/adb-emulator-research.yml) with `workflow_dispatch` once the workflow is on the default branch.
+Select the default `emulator` experiment in [ADB emulator research](../../.github/workflows/adb-emulator-research.yml) for the restart comparisons.
 The workflow creates a headless AVD on a disposable GitHub-hosted Ubuntu 24.04 x86-64 runner.
 It uses the default hardware profile because the runner's `avdmanager` rejected `pixel_9` and the transport trial only requires a bootable AVD.
 It checks KVM access and installs the SDK packages available at dispatch.
