@@ -31,27 +31,39 @@ func (s *ManagedServer) TrackTransport(ctx context.Context, selected Device) (*T
 	go func() {
 		defer close(session.done)
 		err := s.exchange(ctx, "host:track-devices-l", func(conn net.Conn) error {
-			for first := true; ; first = false {
-				if err := session.checkSnapshot(conn, selected.Serial); err != nil {
-					stop(errors.Join(context.Cause(s.ctx), err))
-					return err
-				}
-				if first {
-					close(ready)
-				}
-			}
+			return session.track(conn, selected.Serial, ready)
 		})
 		stop(err)
 	}()
+	return session.awaitReady(ready)
+}
+
+func (s *TransportSession) track(conn net.Conn, serial string, ready chan<- struct{}) error {
+	for first := true; ; first = false {
+		if err := s.checkSnapshot(conn, serial); err != nil {
+			s.stop(errors.Join(context.Cause(s.server.ctx), err))
+			return err
+		}
+		if first {
+			close(ready)
+		}
+	}
+}
+
+func (s *TransportSession) awaitReady(ready <-chan struct{}) (*TransportSession, error) {
 	select {
 	case <-ready:
-		if ctx.Err() == nil {
-			return session, nil
+		// Server exit can precede the cancellation callback in exchange.
+		if cause := context.Cause(s.server.ctx); cause != nil {
+			s.stop(cause)
 		}
-		<-session.done
-	case <-session.done:
+		if s.ctx.Err() == nil {
+			return s, nil
+		}
+		<-s.done
+	case <-s.done:
 	}
-	return nil, session.err()
+	return nil, s.err()
 }
 
 func (s *TransportSession) checkSnapshot(conn net.Conn, serial string) error {

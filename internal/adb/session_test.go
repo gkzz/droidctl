@@ -217,3 +217,74 @@ func TestTransportSessionRejectsInvalidSelection(t *testing.T) {
 		}
 	}
 }
+
+// A synchronous pipe lets tests control when the tracker reads each snapshot.
+func pipeTracker(t *testing.T, server *ManagedServer) (*TransportSession, net.Conn, <-chan struct{}) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	t.Cleanup(cancel)
+	ctx, stop := context.WithCancelCause(ctx)
+	session := &TransportSession{server: server, id: 9, ctx: ctx, stop: stop, done: make(chan struct{})}
+	reader, writer := net.Pipe()
+	t.Cleanup(func() { _ = writer.Close() })
+	if err := writer.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	context.AfterFunc(ctx, func() { _ = reader.Close() })
+	ready := make(chan struct{})
+	go func() {
+		defer close(session.done)
+		_ = session.track(reader, "serial-z", ready)
+	}()
+	t.Cleanup(session.Close)
+	if _, err := io.WriteString(writer, adbTestFrame("", managedDeviceRow)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatal(context.Cause(ctx))
+	}
+	return session, writer, ready
+}
+
+func TestTransportSessionServerExitBeforeReadyReturn(t *testing.T) {
+	server, _ := newManagedTestServer(t)
+	var exit context.CancelCauseFunc
+	server.ctx, exit = context.WithCancelCause(server.ctx)
+	session, _, ready := pipeTracker(t, server)
+	// The first snapshot matched, but exchange has not propagated server exit yet.
+	exit(ErrManagedServerLost)
+	got, err := session.awaitReady(ready)
+	if got != nil || !errors.Is(err, ErrManagedServerLost) || !errors.Is(err, ErrTransportLost) {
+		t.Fatalf("startup after server exit = %v, %v", got, err)
+	}
+	select {
+	case <-session.Done():
+	default:
+		t.Fatal("startup returned before tracker cleanup")
+	}
+}
+
+func TestTransportSessionValidUpdates(t *testing.T) {
+	server, listener := newManagedTestServer(t)
+	session, writer, ready := pipeTracker(t, server)
+	if _, err := session.awaitReady(ready); err != nil {
+		t.Fatal(err)
+	}
+	for _, rows := range []string{managedDeviceRow, managedDeviceRow + "other device transport_id:10\n", managedDeviceRow} {
+		if _, err := io.WriteString(writer, adbTestFrame("", rows)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// This write can finish only after the tracker validates the last update
+	// and starts reading the next frame.
+	if _, err := io.WriteString(writer, "0"); err != nil {
+		t.Fatal(err)
+	}
+	expectADBRequest(t, listener, "host:transport-id:9", "OKAY")
+	if err := session.CheckTransport(session.ctx); err != nil {
+		t.Fatal(err)
+	}
+}
