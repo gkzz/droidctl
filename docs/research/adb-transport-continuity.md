@@ -145,7 +145,7 @@ In both automatic emulator runs, the replacement peer received only the fresh ma
 The probe fails if ADB reuses the ID, accepts the old ID, or routes the stale request to the replacement during observation.
 The TCP and emulator runs returned the same `unknown` device path and accepted the local selector.
 These results leave the registration path of a discovered device uncertain.
-Real emulator rediscovery and coexistence with a running ADB server still need verification.
+Later Linux trials covered [rediscovery after server shutdown](#android-17-shutdown-result) and [discovery alongside a dedicated TCP server](#android-17-concurrent-discovery-result).
 
 ### Repeat emulator reconnects and interrupt a pending request
 
@@ -282,7 +282,33 @@ The test reports counts for completed managed queries even on timeout. It omits 
 `other` covers all remaining results, including `unauthorized` and `no permissions`. An online observation alone does not establish a valid transport ID.
 
 A pass shows overlapping server lifetimes and matching snapshots. It cannot rule out a reconnect between queries or establish which emulator Maestro used.
-Keep diagnostics disabled. The hosted result is pending.
+Keep diagnostics disabled.
+
+#### Android 17 concurrent discovery result
+
+The [December 18, 2026 hosted test](https://github.com/gkzz/droidctl/actions/runs/50317350825/job/155210823339) passed on attempt 1 at commit `e51fe15`.
+The 56.39 seconds cover the whole test, including emulator startup and cleanup.
+The dedicated TCP server reported `emulator-5554` offline and then online with transport ID `1`. Android reported `sys.boot_completed=1`.
+
+The counts and the test's stop condition establish the order of the two managed samples. The first was offline and the second was online.
+The test waits one second between samples. It passed the TCP checks for the original online serial and ID before and after both managed queries.
+The test checked for a positive managed ID without logging its value.
+
+| Managed observations | Count |
+| --- | ---: |
+| Empty | 0 |
+| Offline | 1 |
+| Online | 1 |
+| Other | 0 |
+
+The runner image, ADB build and SHA-256, emulator version and Android fingerprint matched the [shutdown trial](#android-17-shutdown-result).
+The Ubuntu 24.04 runner used Platform-Tools `37.0.3-16887417` and Emulator `37.3.10.0`.
+The Android 17 Google APIs x86-64 image used 16 KB pages, revision 7 and build `CE2A.260420.051.A3`.
+The headless AVD used port 5554 with four requested cores, 2048 MiB of RAM and `swiftshader_indirect`.
+Android reported `ro.product.locale=en-US` and an empty `persist.sys.locale`. The effective UI locale remains unverified.
+
+In this run, the managed server discovered the emulator without stopping the TCP server. The test did not run Maestro or dispatch a diagnostic request.
+See the [proposed Maestro handoff trial](maestro.md#proposed-handoff-trial) for the remaining identity check in #45.
 
 ### Managed session shutdown on a Linux emulator
 
@@ -305,7 +331,7 @@ After the TCP server stopped, the managed server discovered the running AVD on i
 The two servers assigned IDs independently. The matching numbers do not establish connection continuity.
 
 After the AVD stopped, the tracker reported transport loss, the original session rejected another probe and managed discovery returned no transports.
-This single run leaves simultaneous server access and disconnect during service dispatch unverified.
+This shutdown trial did not test [concurrent discovery](#android-17-concurrent-discovery-result) or disconnect during service dispatch.
 
 | Environment | Recorded value |
 | --- | --- |
@@ -365,7 +391,8 @@ Runner teardown terminated a remaining emulator process. The revised probe's pro
 Existing TCP evidence shows that fresh selection of the same ID can reach a replacement connection.
 The original server and its replacement have separate ID namespaces, even if they report the same values on the same endpoint.
 This trial covers a single AVD with an observed disconnect and a dedicated TCP listener.
-Managed Unix listener coexistence, USB, device selection with two or more targets, and a disconnect during dispatch still need separate trials.
+A [later trial](#android-17-concurrent-discovery-result) tested discovery through a managed Unix listener while the dedicated TCP server stayed active.
+Coexistence with a user's ADB server, USB, selection among two or more real targets and disconnect during dispatch remain unverified.
 Record the run link and observed limits in [#15][pinning] and [#17][validation]. Record the environment comparison in [#21][anr].
 
 ## Device operation gate

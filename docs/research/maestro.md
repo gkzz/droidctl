@@ -156,6 +156,7 @@ Four invocations passed and one workflow stopped before Maestro. None measured f
 | [#61](https://github.com/gkzz/droidctl/pull/61) and [#62](adb-transport-continuity.md#managed-session-shutdown-and-tcp-reconnect) | Once the tracker observes transport loss, the session stays invalid even if a synthetic peer reconnects with the same ID. |
 | [#63](https://github.com/gkzz/droidctl/pull/63) and [#64](adb-transport-continuity.md#android-17-shutdown-result) | The managed server discovered a running Android 17 emulator after the boot server exited. Stopping the emulator invalidated the session. |
 | [#65](adb-transport-continuity.md#selection-and-session-loss-with-two-synthetic-peers) | Two synthetic peers remained ambiguous during one peer's outage. Explicit selection rejected the offline peer and the other session remained usable. |
+| [#67](https://github.com/gkzz/droidctl/pull/67) and the [Android 17 trial](adb-transport-continuity.md#android-17-concurrent-discovery-result) | The managed server detected the expected serial online while the dedicated TCP server still reported its original online transport. |
 
 These probes did not establish that Maestro and a diagnostic command used the same emulator.
 The [Unicode runner](../../internal/adb/anr_unicode_trial_test.go) requires a TCP endpoint, while the [droidctl-managed ADB server](../specs/adb.md#managed-server) uses a private Unix socket.
@@ -167,6 +168,20 @@ Keep diagnostics disabled until that method is verified and the following checks
 - [#15](https://github.com/gkzz/droidctl/issues/15) — Bind each operation to the original server and transport. Reject missing or unsupported IDs and stop on loss of identity.
 - [#16](https://github.com/gkzz/droidctl/issues/16) — Apply device selection in the CLI. Distinguish empty and omitted serials and report selection errors in text and JSON with exit code 2.
 - [#17](https://github.com/gkzz/droidctl/issues/17) — Verify selection and dispatch on real ADB setups, including ambiguous targets, unavailable devices and reconnects. Record which cases remain untested.
+
+### Proposed handoff trial
+
+Use a disposable, instrumented emulator. Keep the dedicated TCP server for Maestro and use the managed server for the droidctl test probe.
+The concurrent discovery test lacks the independent observers needed for this trial.
+
+1. Assign a run identifier and record the emulator process start and guest boot through a separate test channel. Start tracking the original managed transport before Maestro runs. Observe the process and guest throughout the trial.
+2. Trace a request from the pinned Maestro invocation to the guest. If the observer cannot distinguish Maestro traffic from setup commands, mark the trial inconclusive.
+3. Save Maestro's exit status immediately. Use the [routing and execution controls](adb-transport-continuity.md#independent-evidence-on-a-real-emulator) to trace a unique probe marker to the same process and guest boot.
+4. Repeat with a replacement AVD on the same port between Maestro exit and the probe. Verify that the original session rejects the probe before dispatch.
+
+Fail if either request reaches the wrong target. Missing observations or failed controls make the result inconclusive unless a violation was observed.
+Require both observers to cover the full interval. Pass only if the original target executes the marker in the uninterrupted run and the replacement receives no stale request.
+This trial alone cannot establish the dispatch guarantee in #15.
 
 ### First-failure trial
 
