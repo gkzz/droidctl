@@ -173,10 +173,14 @@ Keep diagnostics disabled until that method is verified and the following checks
 For [#46](https://github.com/gkzz/droidctl/issues/46), run the opt-in experiment in droidctl on a disposable emulator.
 Leave the playground workflow unchanged.
 
-1. Select the intended emulator explicitly. Apply the verified identity check before collection and skip diagnostics if the result is uncertain. Never restart a shared ADB server.
-2. Save the first Maestro exit status. Skip collection on success or when the trial is disabled.
-3. On failure, run the [diagnostics command](https://github.com/gkzz/droidctl/issues/24) once with a timeout before log rotation, dismissal or retry. Use a fresh private directory outside automatic uploads.
-4. Record collection status, duration and output size separately. Preserve the first failure, retry decisions, artifact layout and final exit status even if collection fails or times out.
+1. Select the intended emulator explicitly and verify its identity before starting Maestro.
+2. Save the exit status of the first Maestro invocation immediately, before running any other command. Skip collection on success or when the trial is disabled.
+3. Verify the emulator’s identity again before collection. Skip diagnostics if the result is uncertain. Never restart a shared ADB server.
+4. On failure, run the [diagnostics command](https://github.com/gkzz/droidctl/issues/24) once with a timeout before log rotation, dismissal or retry. Use a fresh private directory outside automatic uploads.
+5. Record collection status, duration and output size separately. Preserve the first failure, retry decisions, artifact layout and final exit status even if collection fails or times out.
+
+Keep raw diagnostics out of Git, CI logs and job summaries.
+Require explicit approval before uploading any diagnostic evidence.
 
 For [#47](https://github.com/gkzz/droidctl/issues/47), compare enabled and disabled runs with the same wrapper, versions and failure conditions.
 Record what each source explains and how long recovery waits. Keep synthetic failures separate from the original incident.
