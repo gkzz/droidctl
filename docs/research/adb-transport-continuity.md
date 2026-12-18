@@ -265,6 +265,24 @@ This probe used a dedicated Windows ADB server with a TCP listener and explicitl
 Coexistence with a managed Unix listener, rediscovery without an observed gap, and disconnect during request dispatch still need verification.
 Before enabling device operations, establish how the managed server can identify an eligible local emulator transport independently of its serial.
 
+### Concurrent discovery on a Linux emulator
+
+For [#45](https://github.com/gkzz/droidctl/issues/45), select `coexist-avd` in [ADB emulator research](../../.github/workflows/adb-emulator-research.yml) on a disposable GitHub-hosted runner.
+The [experiment](../../internal/adb/coexist_research_test.go) keeps the dedicated TCP server running after the Android 17 emulator boots.
+It starts the managed Unix socket server alongside it. The discovery phase sends only `host:devices-l` queries.
+
+Each managed query falls between two TCP queries. Both TCP snapshots must show only the original online `emulator-5554` with its original transport ID.
+The managed server must report the same serial online with a positive ID. The two servers assign IDs independently.
+An empty or offline managed result allows another sample after one second within a 90-second window.
+Unexpected devices, ambiguous results, a changed boot transport or a timeout fail the trial.
+
+The test reports counts for completed managed queries even on timeout. It omits raw ADB responses.
+`empty` means no devices appeared. `offline` and `online` count single entries for the expected serial in states `offline` and `device`, respectively.
+`other` covers all remaining results. An online observation alone does not establish a valid transport ID.
+
+A pass shows overlapping server lifetimes and matching snapshots. It cannot rule out a reconnect between queries or establish which emulator Maestro used.
+Keep diagnostics disabled. The hosted result is pending.
+
 ### Managed session shutdown on a Linux emulator
 
 Select `managed-avd` in [ADB emulator research](../../.github/workflows/adb-emulator-research.yml) on a disposable GitHub-hosted runner.
