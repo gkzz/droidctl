@@ -148,8 +148,46 @@ The Android workflow continues to run the pinned baseline without the observer.
 
 The research runner checks for a single online `emulator-5554` with the expected transport ID on its dedicated endpoint before starting the task.
 The pinned Maestro task supplies a host without a device selector. This check alone cannot prove connection continuity.
-Keep CLI diagnostics disabled until [#15](https://github.com/gkzz/droidctl/issues/15), [#16](https://github.com/gkzz/droidctl/issues/16) and [#17](https://github.com/gkzz/droidctl/issues/17) establish target selection and binding.
-Skip diagnostic operations on ambiguous or unverified targets. Never restart a shared ADB server.
+The [Trial E results](#trial-e-results-without-a-guest-reboot) from [#50](https://github.com/gkzz/droidctl/pull/50) establish first-attempt timing only.
+Four invocations passed and one workflow stopped before Maestro. None measured failure collection or retry overhead.
+
+| Evidence | What the checks established |
+| --- | --- |
+| [#61](https://github.com/gkzz/droidctl/pull/61) and [#62](adb-transport-continuity.md#managed-session-shutdown-and-tcp-reconnect) | Once the tracker observes transport loss, the session stays invalid even if a synthetic peer reconnects with the same ID. |
+| [#63](https://github.com/gkzz/droidctl/pull/63) and [#64](adb-transport-continuity.md#android-17-shutdown-result) | The managed server discovered a running Android 17 emulator after the boot server exited. Stopping the emulator invalidated the session. |
+| [#65](adb-transport-continuity.md#selection-and-session-loss-with-two-synthetic-peers) | Two synthetic peers remained ambiguous during one peer's outage. Explicit selection rejected the offline peer and the other session remained usable. |
+
+These probes did not establish that Maestro and a diagnostic command used the same emulator.
+The [Unicode runner](../../internal/adb/anr_unicode_trial_test.go) requires a TCP endpoint, while the [droidctl-managed ADB server](../specs/adb.md#managed-server) uses a private Unix socket.
+Transport IDs are local to each server. Matching serials and transport IDs across servers cannot establish device identity.
+
+Before starting the first-failure trial, establish a way to verify that both tools target the same running emulator throughout the handoff from Maestro to droidctl.
+Keep diagnostics disabled until that method is verified and the following checks pass.
+
+- [#15](https://github.com/gkzz/droidctl/issues/15) — Bind each operation to the original server and transport. Reject missing or unsupported IDs and stop on loss of identity.
+- [#16](https://github.com/gkzz/droidctl/issues/16) — Apply device selection in the CLI. Distinguish empty and omitted serials and report selection errors in text and JSON with exit code 2.
+- [#17](https://github.com/gkzz/droidctl/issues/17) — Verify selection and dispatch on real ADB setups, including ambiguous targets, unavailable devices and reconnects. Record which cases remain untested.
+
+### First-failure trial
+
+For [#46](https://github.com/gkzz/droidctl/issues/46), run the opt-in experiment in droidctl on a disposable emulator.
+Leave the playground workflow unchanged.
+
+1. Select the intended emulator explicitly and verify its identity before starting Maestro.
+2. Save the exit status of the first Maestro invocation immediately, before running any other command. Skip collection on success or when the trial is disabled.
+3. Verify the emulator’s identity again before collection. Skip diagnostics if the result is uncertain. Never restart a shared ADB server.
+4. On failure, run the [diagnostics command](https://github.com/gkzz/droidctl/issues/24) once with a timeout before log rotation, dismissal or retry. Use a fresh private directory outside automatic uploads.
+5. Record collection status, duration and output size separately. Preserve the first failure, retry decisions, artifact layout and final exit status even if collection fails or times out.
+
+Keep raw diagnostics out of Git, CI logs and job summaries.
+Require explicit approval before uploading any diagnostic evidence.
+
+For [#47](https://github.com/gkzz/droidctl/issues/47), compare enabled and disabled runs with the same wrapper, versions and failure conditions.
+Record what each source explains and how long recovery waits. Keep synthetic failures separate from the original incident.
+
+[Playground #86](https://github.com/gkzz/maestro-playground/pull/86) and [#88](https://github.com/gkzz/maestro-playground/pull/88) describe Maestro 2.13.0, while Trial E used 2.12.1.
+For equal-size images below the threshold, the newer report shows the measured match percentage.
+The bundle lacked the actual comparison input. A later diagnostic screenshot can show the pre-recovery screen but cannot establish which pixels Maestro compared.
 
 ## Reference implementation
 
