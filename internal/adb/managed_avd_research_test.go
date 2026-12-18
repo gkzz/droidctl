@@ -86,13 +86,31 @@ func waitForManagedAVD(ctx context.Context, server *ManagedServer, online bool) 
 
 // TestManagedAVDSessionShutdown runs only on an explicitly selected disposable AVD.
 func TestManagedAVDSessionShutdown(t *testing.T) {
-	avd := os.Getenv("DROIDCTL_MANAGED_RESEARCH_AVD")
+	runManagedAVDTrial(t, os.Getenv("DROIDCTL_MANAGED_RESEARCH_AVD"), false)
+}
+
+func TestManagedAVDReplacement(t *testing.T) {
+	runManagedAVDTrial(t, os.Getenv("DROIDCTL_REPLACE_RESEARCH_AVD"), true)
+}
+
+func runManagedAVDTrial(t *testing.T, avd string, replace bool) {
+	t.Helper()
 	if avd == "" {
 		t.Skip("requires a dedicated AVD and disposable Linux host")
 	}
 	boot := bootResearchAVD(t, avd)
-	// Transfer discovery to the private Unix listener. IDs belong to one server.
-	boot.stopServer()
+	var restart func()
+	if replace {
+		// Keep the dedicated TCP server alive across both emulator processes.
+		restart = func() {
+			waitForResearchDisconnect(t)
+			startResearchEmulator(t, avd)
+			waitForResearchDevice(t, t.Context(), "AVD replacement", 5*time.Minute, true)
+		}
+	} else {
+		// Transfer discovery to the private Unix listener. IDs belong to one server.
+		boot.stopServer()
+	}
 	if t.Failed() {
 		t.FailNow()
 	}
@@ -105,13 +123,17 @@ func TestManagedAVDSessionShutdown(t *testing.T) {
 			t.Errorf("managed server shutdown failed (%s)", sessionFailureLabel(err))
 		}
 	}()
-	if err := verifyManagedAVDShutdown(t, t.Context(), server, boot.stopEmulator); err != nil {
+	if err := verifyManagedAVDShutdown(t, t.Context(), server, boot.stopEmulator, restart); err != nil {
 		t.Fatalf("managed AVD experiment failed (%s)", sessionFailureLabel(err))
+	}
+	if replace {
+		t.Log("original session rejected selection after replacement; fresh selection succeeded")
+		return
 	}
 	t.Log("AVD stopped, session invalidated and managed discovery returned no transports")
 }
 
-func verifyManagedAVDShutdown(t *testing.T, parent context.Context, server *ManagedServer, stopEmulator func()) error {
+func verifyManagedAVDShutdown(t *testing.T, parent context.Context, server *ManagedServer, stopEmulator, restart func()) error {
 	t.Helper()
 	discovery, cancel := context.WithTimeout(parent, 90*time.Second)
 	defer cancel()
@@ -137,8 +159,22 @@ func verifyManagedAVDShutdown(t *testing.T, parent context.Context, server *Mana
 	if err := sessionLossError(ctx, session, ErrTransportLost); err != nil {
 		return err
 	}
-	_, err = waitForManagedAVD(ctx, server, false)
-	return err
+	if _, err = waitForManagedAVD(ctx, server, false); err != nil || restart == nil {
+		return err
+	}
+	// The old session must remain invalid even if the server reuses its ID.
+	restart()
+	fresh, cancelFresh := context.WithTimeout(parent, 90*time.Second)
+	defer cancelFresh()
+	replacement, err := waitForManagedAVD(fresh, server, true)
+	if err != nil {
+		return err
+	}
+	if err := sessionLossError(fresh, session, ErrTransportLost); err != nil {
+		return err
+	}
+	t.Logf("replacement managed transport_id:%d", *replacement.TransportID)
+	return server.CheckTransport(fresh, replacement.TransportID)
 }
 
 // Exercise the managed phase with a simulated server and no AVD.
@@ -147,17 +183,21 @@ func TestManagedAVDShutdownProtocol(t *testing.T) {
 	const offline = researchSerial + "\toffline transport_id:42\n"
 	const other = "emulator-5556\tdevice transport_id:43\n"
 	for _, tc := range []struct {
-		name       string
-		initial    []string
-		trackerEOF bool
-		after      []string
-		want       error
+		name                 string
+		initial              []string
+		trackerEOF           bool
+		after                []string
+		replacement, freshID string
+		want                 error
 	}{
-		{"empty", []string{online}, false, []string{""}, nil},
-		{"tracker EOF", []string{online}, true, nil, io.EOF},
-		{"offline persists", []string{online}, false, []string{offline}, context.DeadlineExceeded},
-		{"offline then empty", []string{online}, false, []string{offline, ""}, nil},
-		{"extra device during discovery", []string{offline, online + other}, false, nil, errUnexpectedAVD},
+		{"empty", []string{online}, false, []string{""}, "", "", nil},
+		{"replacement", []string{online}, false, []string{""}, researchSerial + "\tdevice transport_id:43\n", "43", nil},
+		{"reused ID", []string{online}, false, []string{""}, online, "42", nil},
+		{"ambiguous replacement", []string{online}, false, []string{""}, online + other, "", errUnexpectedAVD},
+		{"tracker EOF", []string{online}, true, nil, "", "", io.EOF},
+		{"offline persists", []string{online}, false, []string{offline}, "", "", context.DeadlineExceeded},
+		{"offline then empty", []string{online}, false, []string{offline, ""}, "", "", nil},
+		{"extra device during discovery", []string{offline, online + other}, false, nil, "", "", errUnexpectedAVD},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server, listener := newManagedTestServer(t)
@@ -174,6 +214,18 @@ func TestManagedAVDShutdownProtocol(t *testing.T) {
 				cancel()
 				t.Fatal(err)
 			}
+			var restart func()
+			restarted := make(chan struct{})
+			if tc.replacement != "" {
+				restart = func() {
+					// An early restart blocks the client before it can request the empty list.
+					select {
+					case restarted <- struct{}{}:
+					case <-ctx.Done():
+						t.Fatal("restart did not follow the empty device list")
+					}
+				}
+			}
 			go func() {
 				defer close(done)
 				for _, rows := range tc.initial {
@@ -182,7 +234,7 @@ func TestManagedAVDShutdownProtocol(t *testing.T) {
 						return
 					}
 				}
-				if tc.want == errUnexpectedAVD {
+				if tc.want == errUnexpectedAVD && tc.replacement == "" {
 					return
 				}
 				tracker, err := listener.Accept()
@@ -226,17 +278,34 @@ func TestManagedAVDShutdownProtocol(t *testing.T) {
 						return
 					}
 				}
+				if tc.replacement != "" {
+					select {
+					case <-restarted:
+					case <-ctx.Done():
+						t.Error("replacement was never started")
+						return
+					}
+					if err := serveADBTestRequest(listener, deadline, "host:devices-l", adbTestFrame("OKAY", tc.replacement)); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+				if tc.freshID != "" {
+					if err := serveADBTestRequest(listener, deadline, "host:transport-id:"+tc.freshID, "OKAY"); err != nil {
+						t.Error(err)
+					}
+				}
 			}()
 			defer func() {
 				cancel()
 				<-done
 			}()
 			err := verifyManagedAVDShutdown(t, ctx, server, func() {
-				if tc.want == errUnexpectedAVD {
+				if tc.want == errUnexpectedAVD && tc.replacement == "" {
 					t.Error("stopped emulator despite ambiguous discovery")
 				}
 				close(stopped)
-			})
+			}, restart)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("shutdown error = %s, want %s", sessionFailureLabel(err), sessionFailureLabel(tc.want))
 			}
