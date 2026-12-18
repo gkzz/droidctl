@@ -50,6 +50,21 @@ func TestCoexistSample(t *testing.T) {
 	}
 }
 
+func TestCoexistSampleManagedListError(t *testing.T) {
+	wantErr := errors.New("managed discovery failed")
+	var order string
+	ready, err := coexistSample(t.Context(), 7, func() (Device, bool) {
+		order += "B"
+		return Device{researchSerial, "device", ptr(uint64(7))}, true
+	}, func(context.Context) ([]Device, error) {
+		order += "M"
+		return nil, wantErr
+	})
+	if ready || !errors.Is(err, wantErr) || order != "BM" {
+		t.Fatalf("ready=%t err=%v order=%q, want false, %v, BM", ready, err, order, wantErr)
+	}
+}
+
 var errBootChanged = errors.New("boot transport missing, offline or changed during discovery")
 
 // Bracket each managed snapshot with observations on the original TCP server.
