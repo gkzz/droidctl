@@ -273,12 +273,13 @@ It starts the managed Unix socket server alongside it. The discovery phase sends
 
 Each managed query falls between two TCP queries. Both TCP snapshots must show only the original online `emulator-5554` with its original transport ID.
 The managed server must report the same serial online with a positive ID. The two servers assign IDs independently.
-An empty or offline managed result allows another sample after one second within a 90-second window.
+If the managed server lists no devices or lists only the expected serial in any state except `device`, the test waits one second before sampling again.
+The 90-second limit applies across all samples, including `offline`, `unauthorized` and `no permissions`.
 Unexpected devices, ambiguous results, a changed boot transport or a timeout fail the trial.
 
 The test reports counts for completed managed queries even on timeout. It omits raw ADB responses.
 `empty` means no devices appeared. `offline` and `online` count single entries for the expected serial in states `offline` and `device`, respectively.
-`other` covers all remaining results. An online observation alone does not establish a valid transport ID.
+`other` covers all remaining results, including `unauthorized` and `no permissions`. An online observation alone does not establish a valid transport ID.
 
 A pass shows overlapping server lifetimes and matching snapshots. It cannot rule out a reconnect between queries or establish which emulator Maestro used.
 Keep diagnostics disabled. The hosted result is pending.

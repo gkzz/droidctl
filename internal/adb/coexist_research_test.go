@@ -22,6 +22,8 @@ func TestCoexistSample(t *testing.T) {
 		{"equal IDs", boot, boot, []Device{boot}, true, false},
 		{"waiting", boot, boot, nil, false, false},
 		{"offline", boot, boot, []Device{{researchSerial, "offline", nil}}, false, false},
+		{"unauthorized", boot, boot, []Device{{researchSerial, "unauthorized", nil}}, false, false},
+		{"no permissions", boot, boot, []Device{{researchSerial, "no permissions", nil}}, false, false},
 		{"ambiguous", boot, boot, []Device{managed, boot}, false, true},
 		{"boot missing", Device{}, boot, nil, false, true},
 		{"boot changed during query", boot, managed, []Device{managed}, false, true},
@@ -173,11 +175,12 @@ func TestCoexistCounts(t *testing.T) {
 		nil, nil,
 		{{researchSerial, "offline", nil}},
 		{{researchSerial, "unauthorized", nil}},
+		{{researchSerial, "no permissions", nil}},
 		{{researchSerial, "device", ptr(uint64(1))}},
 	} {
 		counts.observe(rows)
 	}
-	const want = "managed discovery: empty=2 offline=1 online=1 other=1"
+	const want = "managed discovery: empty=2 offline=1 online=1 other=2"
 	if got := counts.String(); got != want {
 		t.Fatalf("summary = %q, want %q", got, want)
 	}
