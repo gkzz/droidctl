@@ -13,12 +13,35 @@ on:
           - managed-avd
           - coexist-avd
           - replace-avd
+          - handoff
           - mixed
 
 permissions:
   contents: read
 
 jobs:
+  handoff:
+    name: Verify offline Maestro handoff with synthetic evidence
+    if: inputs.experiment == 'handoff'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-mise
+      - name: Install Go
+        run: mise install --locked go
+      - name: Check handoff verdicts and Maestro failures
+        run: mise exec -- go test -count=1 -v ./internal/adb -run '^TestHandoff'
+      - name: Replay uninterrupted and replacement trials
+        run: |
+          for scenario in steady replacement; do
+            echo "Synthetic handoff: $scenario"
+            DROIDCTL_HANDOFF_EVIDENCE="$PWD/internal/adb/testdata/handoff-$scenario.json" \
+              mise exec -- go test -count=1 -v ./internal/adb -run '^TestMaestroHandoff$'
+          done
+
   transport-session-loopback:
     if: inputs.experiment == 'session' || inputs.experiment == 'mixed'
     runs-on: ubuntu-24.04
