@@ -3,6 +3,13 @@ name: Pixel Launcher ANR research
 on:
   workflow_dispatch:
     inputs:
+      flow:
+        description: Maestro flow to run in the Android ANR trial
+        type: choice
+        default: unicode
+        options:
+          - unicode
+          - wikipedia
       system_image:
         description: Android x86_64 Google APIs system image
         type: choice
@@ -73,11 +80,12 @@ permissions:
   contents: read
 
 jobs:
-  unicode-trial:
+  android-trial:
     runs-on: ubuntu-24.04
     timeout-minutes: 49
     env:
       DROIDCTL_ANR_RESEARCH_BACKEND: ${{ inputs.research_backend }}
+      DROIDCTL_ANR_FLOW: ${{ inputs.flow }}
       DROIDCTL_ANR_AVD: droidctl-pixel-launcher-anr
       DROIDCTL_ANR_BOOT_ONLY: ${{ inputs.boot_only }}
       DROIDCTL_ANR_DELAY_ADB: ${{ inputs.delay_adb }}
@@ -95,7 +103,7 @@ jobs:
         if: ${{ !inputs.boot_only }}
         with:
           repository: gkzz/maestro-playground
-          ref: 2798268c9468b14be320d7a1126c7cee7eaf3bc3
+          ref: ${{ inputs.flow == 'wikipedia' && '8ec7a86df33604d76b356e55182bd778aa93ff1b' || '2798268c9468b14be320d7a1126c7cee7eaf3bc3' }}
           path: maestro-incident
           persist-credentials: false
       - name: Select the experiment and prepare its evidence directory
@@ -231,20 +239,29 @@ jobs:
           java -version
           printf 'JAVA_HOME=%s\n' "$JAVA_HOME" >> "$GITHUB_ENV"
           printf '%s\n' "$JAVA_HOME/bin" >> "$GITHUB_PATH"
-          "$DROIDCTL_ANR_SDKMANAGER" --install 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
           export MISE_CONFIG_FILE="$PWD/.config/mise/config.toml"
           mise trust --yes "$MISE_CONFIG_FILE"
           mise install --locked maestro
-          bash setup/flutter-install.sh
-          make build-demo-app
+          if [[ "$DROIDCTL_ANR_FLOW" == wikipedia ]]; then
+            e2e/download_apps android
+          else
+            "$DROIDCTL_ANR_SDKMANAGER" --install 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+            bash setup/flutter-install.sh
+            make build-demo-app
+          fi
       - name: Fingerprint the APK
         if: ${{ !inputs.boot_only }}
         working-directory: maestro-incident
         run: |
-          digest=$(sha256sum e2e/apps/demo_app.apk)
+          apk=e2e/apps/demo_app.apk
+          if [[ "$DROIDCTL_ANR_FLOW" == wikipedia ]]; then
+            apk=e2e/apps/wikipedia.apk
+          fi
+          test -s "$apk"
+          digest=$(sha256sum "$apk")
           printf 'APK SHA-256: %s\n' "${digest%% *}"
       - name: Inspect APK alignment
-        if: ${{ !inputs.boot_only }}
+        if: ${{ !inputs.boot_only && inputs.flow == 'unicode' }}
         continue-on-error: true
         timeout-minutes: 2
         working-directory: maestro-incident
@@ -309,7 +326,7 @@ jobs:
           awk '/^MemAvailable:/ { printf "Host available memory: %s KiB\n", $2 }' /proc/meminfo
           printf 'Available disk space on AVD filesystem (KiB): '
           df -k --output=avail "$ANDROID_AVD_HOME" | awk 'NR == 2 { print $1 }'
-      - name: Run the emulator boot and optional Unicode trial
+      - name: Run the emulator boot and optional Maestro trial
         if: ${{ inputs.research_backend == 'go' }}
         env:
           DROIDCTL_MAESTRO_CHECKOUT: ${{ github.workspace }}/maestro-incident
