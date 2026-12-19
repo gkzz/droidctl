@@ -157,6 +157,7 @@ Four invocations passed and one workflow stopped before Maestro. None measured f
 | [#63](https://github.com/gkzz/droidctl/pull/63) and [#64](adb-transport-continuity.md#android-17-shutdown-result) | The managed server discovered a running Android 17 emulator after the boot server exited. Stopping the emulator invalidated the session. |
 | [#65](adb-transport-continuity.md#selection-and-session-loss-with-two-synthetic-peers) | Two synthetic peers remained ambiguous during one peer's outage. Explicit selection rejected the offline peer and the other session remained usable. |
 | [#67](https://github.com/gkzz/droidctl/pull/67) and the [Android 17 trial](adb-transport-continuity.md#android-17-concurrent-discovery-result) | The managed server detected the expected serial online while the dedicated TCP server still reported its original online transport. |
+| [#69](https://github.com/gkzz/droidctl/pull/69) and the [Android 17 replacement trial](adb-transport-continuity.md#android-17-replacement-result) | After replacement on port 5554, the original session stayed invalid. The managed server rejected ID `1` and accepted ID `2`. |
 
 These probes did not establish that Maestro and a diagnostic command used the same emulator.
 The [Unicode runner](../../internal/adb/anr_unicode_trial_test.go) requires a TCP endpoint, while the [droidctl-managed ADB server](../specs/adb.md#managed-server) uses a private Unix socket.
@@ -172,7 +173,7 @@ Keep diagnostics disabled until that method is verified and the following checks
 ### Proposed handoff trial
 
 Use a disposable, instrumented emulator. Keep the dedicated TCP server for Maestro and use the managed server for the droidctl test probe.
-The concurrent discovery test lacks the independent observers needed for this trial.
+The concurrent discovery and replacement tests lack the independent observers needed for this trial.
 
 1. Assign a run identifier and record the emulator process start and guest boot through a separate test channel. Start tracking the original managed transport before Maestro runs. Observe the process and guest throughout the trial.
 2. Trace a request from the pinned Maestro invocation to the guest. If the observer cannot distinguish Maestro traffic from setup commands, mark the trial inconclusive.
