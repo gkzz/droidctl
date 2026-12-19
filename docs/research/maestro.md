@@ -249,7 +249,31 @@ It preserves the original exit code and leaves the dialog open. No retry or reco
 The summary reports `wikipedia_text_not_visible` for the welcome text assertion.
 Check `step_system_ui_anr` for the failed step and `system_ui_anr` for the later hierarchy.
 A candidate requires the System UI title and both dialog controls. Missing hierarchies leave the result unknown.
-Only host tests have verified this droidctl flow so far.
+Two Wikipedia trials with a guest reboot and no framework wait showed a System UI candidate in both hierarchies.
+See [C-3](https://github.com/gkzz/droidctl/actions/runs/50506940851/job/155842497948#step:17:125) and [C-5](https://github.com/gkzz/droidctl/actions/runs/50507845776/job/155845273039#step:17:125).
+Both reported an assertion failure. The main log reached its size limit in both runs.
+
+#### System UI startup evidence
+
+To repeat experiment C, use the Wikipedia settings above with `reboot_after_boot=true` and `framework_readiness=false`.
+Keep trial E, the default memory setting and the 8192 MB data partition.
+
+Compare the following observations with a successful run.
+
+- The filtered event log records shader generation and SurfaceFlinger boot durations in milliseconds.
+  The summary shows the first matching timestamps in UTC for each capture, including any System UI ANR.
+  The checker prefers the Android `am_anr` event and labels recognized startup and input timeouts.
+- Before installing Wikipedia, the runner samples `some avg10` from `/proc/pressure/cpu` on the guest.
+  This ten-second CPU pressure average describes scheduling delays. It cannot identify which process caused them.
+- After the trial, a verified transport allows a private Android DropBox query for `system_app_anr`.
+  The query has a 15-second timeout and a 1 MiB limit.
+  The summary flags a System UI main thread that calls `getGPUContextPriority` during `SystemUIApplication.onCreate`.
+  The report can include earlier boots, so the marker cannot identify the affected boot.
+
+These markers test a [reported startup delay](https://github.com/mohamadmussa/abgal/issues/133) on another emulator.
+A missing marker leaves the cause unknown. Reconnection gaps and log limits can hide earlier events.
+The probes can affect timing. Keep these trials separate from the original comparison.
+Keep raw logs and stack traces private. The observations do not change the Maestro result or trigger recovery.
 
 ### First-failure trial
 

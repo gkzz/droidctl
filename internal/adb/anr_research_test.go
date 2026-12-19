@@ -287,9 +287,13 @@ func (l *anrTrialLogs) start(id uint64, phase string) {
 	l.captures = append(l.captures, anrTrialLog{phase: phase, anrLogCapture: capture})
 }
 
+func (l *anrTrialLogs) transportReady() bool {
+	return l.transport != 0 && l.emulator.Signal(syscall.Signal(0)) == nil && verifyFrameworkTransport(l.ctx, l.transport) == nil
+}
+
 func (l *anrTrialLogs) finish() []string {
 	dropbox := anrDropBoxResult{status: "unavailable"}
-	if l.transport != 0 && l.emulator.Signal(syscall.Signal(0)) == nil && verifyFrameworkTransport(l.ctx, l.transport) == nil {
+	if l.transportReady() {
 		dropbox = recordANRWatchdogDropBoxResult(l.ctx, l.transport, l.evidence, "final")
 	}
 	var summaries []string
@@ -308,9 +312,21 @@ func (l *anrTrialLogs) finish() []string {
 				}
 			}
 		}
+		events := ""
+		if capture.anrLogCapture != nil {
+			events = capture.eventFilename
+		}
+		graphics := renderEvidence(capture.phase, partial, events)
+		l.t.Log(graphics)
+		summaries = append(summaries, "`"+graphics+"`")
 		line := researchanr.ClassifyWatchdogCapture(capture.phase, partial, files...)
 		l.t.Log(line)
 		summaries = append(summaries, "`"+line+"`")
+	}
+	if os.Getenv("DROIDCTL_ANR_FLOW") == "wikipedia" && os.Getenv("DROIDCTL_ANR_BOOT_ONLY") != "true" && l.transportReady() {
+		stack := systemUIStack(l.ctx, l.transport, l.evidence)
+		l.t.Log(stack)
+		summaries = append(summaries, "`"+stack+"`")
 	}
 	if l.snapshotSummary != "" {
 		summaries = append(summaries, "`"+l.snapshotSummary+"`")
@@ -407,6 +423,9 @@ func killANRProcessGroup(group int) error {
 }
 
 func (trial *anrUnicodeTrial) writeSummary(result, framework string, details ...string) error {
+	if trial.cpuPressure != "" {
+		details = append(details, "CPU pressure before install: `some_avg10="+trial.cpuPressure+"`")
+	}
 	if trial.firstAttemptTiming != "" {
 		label := "Unicode"
 		if flow, _ := selectedANRFlow(); flow.name == "wikipedia" {

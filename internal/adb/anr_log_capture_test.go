@@ -31,10 +31,10 @@ var anrLogCaptureCommand = func(ctx context.Context, transport uint64) *exec.Cmd
 		"logcat", "-b", "main", "-b", "system", "-b", "crash", "-b", "events", "-v", "threadtime", "-v", "year", "-v", "UTC")
 }
 
-var anrWatchdogDropBoxCommand = func(ctx context.Context, transport uint64) *exec.Cmd {
+func anrDropBoxCommand(ctx context.Context, transport uint64, tag string) *exec.Cmd {
 	return exec.CommandContext(ctx, "adb",
 		"-t", strconv.FormatUint(transport, 10),
-		"shell", "dumpsys", "dropbox", "--print", "system_server_watchdog")
+		"shell", "dumpsys", "dropbox", "--print", tag)
 }
 
 var anrEventCaptureCommand = func(ctx context.Context, transport uint64) *exec.Cmd {
@@ -42,7 +42,7 @@ var anrEventCaptureCommand = func(ctx context.Context, transport uint64) *exec.C
 		"-t", strconv.FormatUint(transport, 10),
 		"logcat", "-b", "events", "-b", "crash", "-b", "system", "-b", "main", "-v", "threadtime", "-v", "year", "-v", "UTC",
 		"am_proc_start:V", "am_proc_died:V", "am_crash:V", "am_anr:V", "watchdog:V", "Watchdog:V",
-		"Zygote:V", "AndroidRuntime:E", "libc:F", "DEBUG:F", "*:S")
+		"Zygote:V", "AndroidRuntime:E", "libc:F", "DEBUG:F", "SurfaceFlinger:I", "RenderEngine:I", "ActivityManager:E", "*:S")
 }
 
 type anrLogCapture struct {
@@ -327,12 +327,16 @@ type anrDropBoxResult struct {
 }
 
 func recordANRWatchdogDropBoxResult(parent context.Context, transport uint64, evidence, phase string) anrDropBoxResult {
+	return recordTrialDropBox(parent, transport, evidence, phase, "system_server_watchdog")
+}
+
+func recordTrialDropBox(parent context.Context, transport uint64, evidence, phase, tag string) anrDropBoxResult {
 	if transport == 0 || !filepath.IsAbs(evidence) || !anrLogPhase.MatchString(phase) {
 		return anrDropBoxResult{status: "unavailable"}
 	}
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
-	cmd := anrWatchdogDropBoxCommand(ctx, transport)
+	cmd := anrDropBoxCommand(ctx, transport, tag)
 	var stderr managedStderr
 	var buffer bytes.Buffer
 	output := &boundedEvidenceWriter{destination: &buffer, limit: anrDropBoxCaptureLimit}
@@ -411,7 +415,7 @@ func (w *anrEventEvidenceWriter) finish() error {
 	return w.destination.finish()
 }
 
-var anrHighValueEvent = regexp.MustCompile(`(?i)(am_proc_start|am_proc_died|am_crash|am_anr|watchdog|system_server|zygote|fatal exception in system process|fatal signal|debug[[:space:]]*:[[:space:]]*signal [0-9]+)`)
+var anrHighValueEvent = regexp.MustCompile(`(?i)(Shader cache generated|Boot is finished|ANR in com[.]android[.]systemui|am_proc_start|am_proc_died|am_crash|am_anr|watchdog|system_server|zygote|fatal exception in system process|fatal signal|debug[[:space:]]*:[[:space:]]*signal [0-9]+)`)
 
 func TestANREventCaptureSelectsTimestampedProcessEvents(t *testing.T) {
 	var output bytes.Buffer
@@ -847,7 +851,7 @@ case "$*" in
     printf 'private logcat startup warning\n' >&2
     exec sleep 30
     ;;
-  "-t 17 logcat -b events -b crash -b system -b main -v threadtime -v year -v UTC am_proc_start:V am_proc_died:V am_crash:V am_anr:V watchdog:V Watchdog:V Zygote:V AndroidRuntime:E libc:F DEBUG:F *:S")
+  "-t 17 logcat -b events -b crash -b system -b main -v threadtime -v year -v UTC am_proc_start:V am_proc_died:V am_crash:V am_anr:V watchdog:V Watchdog:V Zygote:V AndroidRuntime:E libc:F DEBUG:F SurfaceFlinger:I RenderEngine:I ActivityManager:E *:S")
     printf '2026-06-02 12:00:00.000  123  456 I am_proc_died: [0,2050,system_server]\n'
     exec sleep 30
     ;;
@@ -939,7 +943,7 @@ func TestANRLogCaptureBoundsOutput(t *testing.T) {
     head -c 8388608 /dev/zero
     printf 'recent-marker\n'
     ;;
-  "-t 17 logcat -b events -b crash -b system -b main -v threadtime -v year -v UTC am_proc_start:V am_proc_died:V am_crash:V am_anr:V watchdog:V Watchdog:V Zygote:V AndroidRuntime:E libc:F DEBUG:F *:S")
+  "-t 17 logcat -b events -b crash -b system -b main -v threadtime -v year -v UTC am_proc_start:V am_proc_died:V am_crash:V am_anr:V watchdog:V Watchdog:V Zygote:V AndroidRuntime:E libc:F DEBUG:F SurfaceFlinger:I RenderEngine:I ActivityManager:E *:S")
     exit 0
     ;;
   *) exit 91 ;;
@@ -1107,7 +1111,7 @@ func TestANRLogCaptureStopDeadline(t *testing.T) {
   "-t 17 logcat -b main -b system -b crash -b events -v threadtime -v year -v UTC")
     exec sleep 30
     ;;
-  "-t 17 logcat -b events -b crash -b system -b main -v threadtime -v year -v UTC am_proc_start:V am_proc_died:V am_crash:V am_anr:V watchdog:V Watchdog:V Zygote:V AndroidRuntime:E libc:F DEBUG:F *:S")
+  "-t 17 logcat -b events -b crash -b system -b main -v threadtime -v year -v UTC am_proc_start:V am_proc_died:V am_crash:V am_anr:V watchdog:V Watchdog:V Zygote:V AndroidRuntime:E libc:F DEBUG:F SurfaceFlinger:I RenderEngine:I ActivityManager:E *:S")
     exec sleep 30
     ;;
   *) exit 91 ;;

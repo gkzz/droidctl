@@ -43,6 +43,7 @@ type anrUnicodeTrial struct {
 	initialPID, lastPID          string
 	metadataResult               anrMetadataResult
 	firstAttemptTiming           string
+	cpuPressure                  string
 	output                       io.Writer
 }
 
@@ -103,6 +104,13 @@ func (trial *anrUnicodeTrial) run(ctx context.Context) int {
 	}
 	trial.recordPID(ctx, "before_install")
 	trial.framework(ctx, "before_install", "sample")
+	if flow.name == "wikipedia" {
+		if !trial.target(ctx) {
+			trial.report("Dedicated AVD transport verification failed before CPU sampling.\n")
+			return 1
+		}
+		trial.cpuPressure = trial.collectCPUPressure(ctx)
+	}
 	trial.report("APK size: apk_bytes=%d\n", info.Size())
 	trial.hostStorage(ctx, "before_install")
 	if !trial.target(ctx) {
@@ -118,6 +126,19 @@ func (trial *anrUnicodeTrial) run(ctx context.Context) int {
 		return status
 	}
 	return trial.runFlow(ctx, version, time.Now)
+}
+
+func (trial *anrUnicodeTrial) collectCPUPressure(ctx context.Context) string {
+	raw, _, status := trial.device(ctx, 3*time.Second, 4096, "shell", "cat", "/proc/pressure/cpu")
+	if status != 0 {
+		return "unknown"
+	}
+	value, ok := anrCPUPressureAvg10(raw)
+	if !ok {
+		return "unknown"
+	}
+	trial.report("CPU pressure before_install: some_avg10=%s\n", value)
+	return value
 }
 
 func (trial *anrUnicodeTrial) target(ctx context.Context) bool {

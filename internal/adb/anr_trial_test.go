@@ -120,6 +120,9 @@ elif [ "${3:-}" = shell ]; then
     service) printf 'Service %s: found\n' "$6" ;;
     cat)
       case "$5" in
+        /proc/pressure/cpu)
+          printf 'some avg10=12.34 avg60=9.87 avg300=1.00 total=12345\n'
+          ;;
         /proc/meminfo)
           if [ "$TEST_INSTALL_CASE" = malformed-memory ]; then
             printf 'MemTotal: private detail kB\nMemAvailable: -1 kB\nMemFree: 12 kB\nSwapTotal: 4 kB\nSwapFree: 5 kB\n'
@@ -286,6 +289,9 @@ exit 42`,
 			}
 			status := trial.run(ctx)
 			out := captured.Bytes()
+			if tc.name == "wikipedia-install" && trial.cpuPressure != "12.34" {
+				t.Errorf("CPU pressure = %q", trial.cpuPressure)
+			}
 			if trial.firstAttemptTiming != "" || strings.Contains(string(out), "maestro_first_attempt_ms=") {
 				t.Fatal("reported a flow duration before starting Maestro")
 			}
