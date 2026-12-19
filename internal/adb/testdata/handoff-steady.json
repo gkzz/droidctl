@@ -1,0 +1,103 @@
+{
+  "Run": "run1",
+  "Revision": "2798268c9468b14be320d7a1126c7cee7eaf3bc3",
+  "Exit": 0,
+  "Timeline": [
+    "maestro-exit",
+    "probe-attempt"
+  ],
+  "TrackedBeforeFlow": true,
+  "Original": {
+    "Process": "p1",
+    "Boot": "b1",
+    "Connection": "managed1"
+  },
+  "MaestroConnection": "tcp1",
+  "Before": "c1",
+  "Flow": "m1",
+  "Probe": "d1",
+  "After": "c2",
+  "Outcome": "sent",
+  "Routing": {
+    "Complete": true,
+    "Events": [
+      {
+        "Run": "run1",
+        "Nonce": "c1",
+        "Target": {
+          "Process": "p1",
+          "Boot": "b1",
+          "Connection": "managed1"
+        }
+      },
+      {
+        "Run": "run1",
+        "Nonce": "m1",
+        "Target": {
+          "Process": "p1",
+          "Boot": "b1",
+          "Connection": "tcp1"
+        }
+      },
+      {
+        "Run": "run1",
+        "Nonce": "d1",
+        "Target": {
+          "Process": "p1",
+          "Boot": "b1",
+          "Connection": "managed1"
+        }
+      },
+      {
+        "Run": "run1",
+        "Nonce": "c2",
+        "Target": {
+          "Process": "p1",
+          "Boot": "b1",
+          "Connection": "managed1"
+        }
+      }
+    ]
+  },
+  "Execution": {
+    "Complete": true,
+    "Events": [
+      {
+        "Run": "run1",
+        "Nonce": "c1",
+        "Target": {
+          "Process": "p1",
+          "Boot": "b1",
+          "Connection": "managed1"
+        }
+      },
+      {
+        "Run": "run1",
+        "Nonce": "m1",
+        "Target": {
+          "Process": "p1",
+          "Boot": "b1",
+          "Connection": "tcp1"
+        }
+      },
+      {
+        "Run": "run1",
+        "Nonce": "d1",
+        "Target": {
+          "Process": "p1",
+          "Boot": "b1",
+          "Connection": "managed1"
+        }
+      },
+      {
+        "Run": "run1",
+        "Nonce": "c2",
+        "Target": {
+          "Process": "p1",
+          "Boot": "b1",
+          "Connection": "managed1"
+        }
+      }
+    ]
+  }
+}
