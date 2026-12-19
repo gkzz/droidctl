@@ -28,6 +28,11 @@ func TestHandoffEvidence(t *testing.T) {
 	}{
 		{"uninterrupted", func(*handoffEvidence) {}, "pass"},
 		{"replacement", replace, "pass"},
+		{"blank run despite stale dispatch", func(e *handoffEvidence) {
+			replace(e)
+			e.Run = ""
+			e.Outcome = "sent"
+		}, "fail"},
 		{"missing timeline", func(e *handoffEvidence) { e.Timeline = nil }, "inconclusive"},
 		{"probe before exit", func(e *handoffEvidence) { e.Timeline = []string{"probe-attempt", "maestro-exit"} }, "inconclusive"},
 		{"early replacement", func(e *handoffEvidence) {
@@ -102,6 +107,63 @@ func TestHandoffEvidence(t *testing.T) {
 	}
 }
 
+func TestHandoffReplacementReuse(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reuse func(*handoffEvidence)
+	}{
+		{"process", func(e *handoffEvidence) { e.Replacement.Process = e.Original.Process }},
+		{"boot", func(e *handoffEvidence) { e.Replacement.Boot = e.Original.Boot }},
+		{"managed connection", func(e *handoffEvidence) { e.Replacement.Connection = e.Original.Connection }},
+		{"Maestro connection", func(e *handoffEvidence) { e.Replacement.Connection = e.MaestroConnection }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := readHandoff(t, "testdata/handoff-replacement.json")
+			tc.reuse(&e)
+			// Keep both closing controls consistent with the declared replacement.
+			for _, trace := range []handoffTrace{e.Routing, e.Execution} {
+				trace.Events[len(trace.Events)-1].Target = *e.Replacement
+			}
+			if got := e.verdict(); got != "inconclusive" {
+				t.Fatalf("got %s, want inconclusive", got)
+			}
+		})
+	}
+}
+
+func TestHandoffPreservesMaestroFailure(t *testing.T) {
+	e := readHandoff(t, "testdata/handoff-steady.json")
+	e.Exit = new(37)
+	identity := e.verdict()
+	if identity != "pass" {
+		t.Fatalf("identity = %s, want pass", identity)
+	}
+	if handoffPassed(identity, e.Exit) {
+		t.Fatal("handoff succeeded despite Maestro exit 37")
+	}
+}
+
+func TestHandoffPassed(t *testing.T) {
+	for _, tc := range []struct {
+		name, identity string
+		exit           *int
+		want           bool
+	}{
+		{"success", "pass", new(0), true},
+		{"Maestro failure", "pass", new(1), false},
+		{"Maestro killed", "pass", new(137), false},
+		{"missing exit", "pass", nil, false},
+		{"identity failure", "fail", new(0), false},
+		{"missing evidence", "inconclusive", new(0), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := handoffPassed(tc.identity, tc.exit); got != tc.want {
+				t.Fatalf("got %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestMaestroHandoff reads a private, normalized observer export. Never log its contents.
 func TestMaestroHandoff(t *testing.T) {
 	path := os.Getenv("DROIDCTL_HANDOFF_EVIDENCE")
@@ -113,7 +175,7 @@ func TestMaestroHandoff(t *testing.T) {
 	if evidence.Exit != nil && *evidence.Exit >= 0 && *evidence.Exit <= 255 {
 		t.Logf("Maestro exit status: %d", *evidence.Exit)
 	}
-	if result != "pass" || evidence.Exit == nil || *evidence.Exit != 0 {
+	if !handoffPassed(result, evidence.Exit) {
 		t.Fatalf("handoff identity: %s", result)
 	}
 	t.Log("handoff identity: pass")

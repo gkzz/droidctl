@@ -35,6 +35,9 @@ func (t handoffTarget) known() bool {
 func differs(a, b string) bool { return handoffIDPresent(a) && handoffIDPresent(b) && a != b }
 
 func (e handoffEvidence) verdict() string {
+	if e.Replacement != nil && e.Outcome == "sent" {
+		return "fail"
+	}
 	if !handoffIDPresent(e.Run) {
 		return "inconclusive"
 	}
@@ -50,9 +53,6 @@ func (e handoffEvidence) verdict() string {
 	complete := validNonces && e.Revision == anrIncidentRevision && e.Exit != nil && *e.Exit >= 0 && *e.Exit <= 255 &&
 		e.Original.known() && e.TrackedBeforeFlow && flow.known() && flow.Connection != e.Original.Connection
 	if r := e.Replacement; r != nil {
-		if e.Outcome == "sent" {
-			return "fail"
-		}
 		complete = complete && slices.Equal(e.Timeline, []string{"maestro-exit", "replacement-start", "replacement-ready", "probe-attempt"}) &&
 			e.Outcome == "rejected" && r.known() &&
 			r.Process != e.Original.Process && r.Boot != e.Original.Boot &&
@@ -92,4 +92,8 @@ func (e handoffEvidence) verdict() string {
 		return "inconclusive"
 	}
 	return "pass"
+}
+
+func handoffPassed(identity string, exit *int) bool {
+	return identity == "pass" && exit != nil && *exit == 0
 }
