@@ -343,6 +343,32 @@ This shutdown trial did not test [concurrent discovery](#android-17-concurrent-d
 | Android | API 37, build `CE2A.260420.051.A3`, fingerprint `google/sdk_gphone16k_x86_64/emu64xa16k:17/CE2A.260420.051.A3/16571990:userdebug/dev-keys` |
 | Locale | `ro.product.locale=en-US`, empty `persist.sys.locale`. The effective UI locale remains unverified. |
 
+### Managed session after emulator replacement
+
+Select `replace-avd` in [ADB emulator research](../../.github/workflows/adb-emulator-research.yml) on a disposable GitHub-hosted runner.
+The [replacement test](../../internal/adb/managed_avd_research_test.go) keeps both ADB servers running across two emulator processes.
+
+1. Track and select the original transport on the managed server. Stop the emulator and wait for the tracker to report transport loss.
+2. Require both servers to list no transports before restarting the same AVD on port 5554.
+3. Once the replacement comes online, check that the original session still reports transport loss. This check can return a cached error.
+4. If the ID changed, ask the managed server to select the old ID directly. Require an ADB `FAIL` response. A connection error cannot establish rejection.
+5. Select the current ID through a fresh connection. This must succeed even if the server reused the original number.
+
+#### Android 17 replacement result
+
+The [first run](https://github.com/gkzz/droidctl/actions/runs/50335050348/job/155272565591) at `4143f94` passed the session check but omitted the direct request in step 4.
+The [December 19, 2026 run](https://github.com/gkzz/droidctl/actions/runs/50432260242/job/155608391040) at `5f08d32` passed all five steps in 73.49 seconds.
+The managed server assigned ID `1` to the original `emulator-5554` and ID `2` to its replacement.
+After the replacement booted, the server rejected ID `1` and accepted ID `2`. The original session remained invalid.
+
+The Ubuntu 24.04 runner used KVM, Platform-Tools `37.0.3-16887417` and Emulator `37.3.10.0`.
+The Android 17 Google APIs x86-64 image used 16 KB pages, revision 7 and build `CE2A.260420.051.A3`.
+The headless AVD used the SDK default profile with four requested cores, 2048 MiB of RAM and `swiftshader_indirect`.
+Android reported `ro.product.locale=en-US` and an empty `persist.sys.locale`. The effective UI locale remains unverified.
+
+Only the simulated server exercised ID reuse in this experiment. Successful port reuse does not prove that every child process exited.
+Neither run involved Maestro or sent a device service request through the managed session. Keep diagnostics disabled pending the [handoff trial](maestro.md#proposed-handoff-trial).
+
 ### Dedicated Linux emulator workflow
 
 Select the default `emulator` experiment in [ADB emulator research](../../.github/workflows/adb-emulator-research.yml) for the restart comparisons.
