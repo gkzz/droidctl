@@ -174,6 +174,17 @@ func verifyManagedAVDShutdown(t *testing.T, parent context.Context, server *Mana
 		return err
 	}
 	t.Logf("replacement managed transport_id:%d", *replacement.TransportID)
+	// A lost session returns its cached error without contacting the server.
+	if *selected.TransportID != *replacement.TransportID {
+		err := server.CheckTransport(fresh, selected.TransportID)
+		if err == nil {
+			return errUnexpectedAVD
+		}
+		if !errors.Is(err, errADBRejected) {
+			return err
+		}
+		t.Logf("managed server rejected original transport_id:%d", *selected.TransportID)
+	}
 	return server.CheckTransport(fresh, replacement.TransportID)
 }
 
@@ -192,6 +203,7 @@ func TestManagedAVDShutdownProtocol(t *testing.T) {
 	}{
 		{"empty", []string{online}, false, []string{""}, "", "", nil},
 		{"replacement", []string{online}, false, []string{""}, researchSerial + "\tdevice transport_id:43\n", "43", nil},
+		{"stale ID accepted", []string{online}, false, []string{""}, researchSerial + "\tdevice transport_id:43\n", "43", errUnexpectedAVD},
 		{"reused ID", []string{online}, false, []string{""}, online, "42", nil},
 		{"ambiguous replacement", []string{online}, false, []string{""}, online + other, "", errUnexpectedAVD},
 		{"tracker EOF", []string{online}, true, nil, "", "", io.EOF},
@@ -287,6 +299,19 @@ func TestManagedAVDShutdownProtocol(t *testing.T) {
 					}
 					if err := serveADBTestRequest(listener, deadline, "host:devices-l", adbTestFrame("OKAY", tc.replacement)); err != nil {
 						t.Error(err)
+						return
+					}
+				}
+				if tc.freshID != "" && tc.freshID != "42" {
+					reply := adbTestFrame("FAIL", "transport not found")
+					if tc.want == errUnexpectedAVD {
+						reply = "OKAY"
+					}
+					if err := serveADBTestRequest(listener, deadline, "host:transport-id:42", reply); err != nil {
+						t.Error(err)
+						return
+					}
+					if reply == "OKAY" {
 						return
 					}
 				}
