@@ -16,6 +16,8 @@ on:
         default: "0"
         options:
           - "0"
+          - "5"
+          - "10"
           - "15"
           - "30"
       system_image:
@@ -122,8 +124,8 @@ jobs:
         run: |
           set -euo pipefail
           case "$DROIDCTL_ANR_INSTALL_DELAY_SECONDS" in
-            0|15|30) ;;
-            *) echo 'install_delay_seconds must be 0, 15, or 30.' >&2; exit 1 ;;
+            0|5|10|15|30) ;;
+            *) echo 'install_delay_seconds must be 0, 5, 10, 15, or 30.' >&2; exit 1 ;;
           esac
           if [[ "$DROIDCTL_ANR_INSTALL_DELAY_SECONDS" != 0 && ( "$DROIDCTL_ANR_BOOT_ONLY" == true || "$DROIDCTL_ANR_RESEARCH_BACKEND" != go ) ]]; then
             echo 'A nonzero install delay requires research_backend=go and boot_only=false.' >&2

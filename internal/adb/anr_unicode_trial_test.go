@@ -40,6 +40,10 @@ func anrInstallDelay(input string) (time.Duration, bool) {
 	switch input {
 	case "", "0":
 		return 0, true
+	case "5":
+		return 5 * time.Second, true
+	case "10":
+		return 10 * time.Second, true
 	case "15":
 		return 15 * time.Second, true
 	case "30":

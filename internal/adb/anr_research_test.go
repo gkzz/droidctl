@@ -33,7 +33,7 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 	bootOnly := os.Getenv("DROIDCTL_ANR_BOOT_ONLY") == "true"
 	installDelay, ok := anrInstallDelay(os.Getenv("DROIDCTL_ANR_INSTALL_DELAY_SECONDS"))
 	if !ok || (bootOnly && installDelay != 0) {
-		t.Fatal("expected install delay 0, 15 or 30 seconds, and 0 for boot-only trials")
+		t.Fatal("expected install delay 0, 5, 10, 15 or 30 seconds, and 0 for boot-only trials")
 	}
 	rebootAfterBoot := os.Getenv("DROIDCTL_ANR_REBOOT_AFTER_BOOT") == "true"
 	observeFramework := os.Getenv("DROIDCTL_ANR_OBSERVE_FRAMEWORK") == "true"

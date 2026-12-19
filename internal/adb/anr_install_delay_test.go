@@ -11,7 +11,7 @@ func TestANRInstallDelay(t *testing.T) {
 	for _, tc := range []struct {
 		input   string
 		seconds int
-	}{{"", 0}, {"0", 0}, {"15", 15}, {"30", 30}} {
+	}{{"", 0}, {"0", 0}, {"5", 5}, {"10", 10}, {"15", 15}, {"30", 30}} {
 		t.Run("seconds="+tc.input, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				delay, ok := anrInstallDelay(tc.input)

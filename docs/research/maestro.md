@@ -258,8 +258,8 @@ Both reported an assertion failure. The main log reached its size limit in both 
 To repeat experiment C, use the Wikipedia settings above with `reboot_after_boot=true` and `framework_readiness=false`.
 Keep trial E, the default memory setting and the 8192 MB data partition.
 
-Experiments E and F use the same settings as C, including `boot_trial=E`.
-Set `install_delay_seconds=15` for E and `install_delay_seconds=30` for F. The default is 0.
+Experiments E, F, G and H use the same settings as C, including `boot_trial=E`.
+Set `install_delay_seconds` to 0 for C (default), 5 for G, 10 for H, 15 for E or 30 for F.
 A nonzero delay requires `research_backend=go` and `boot_only=false`.
 After APK preparation, the runner waits before it checks the device again and samples CPU pressure.
 Compare the requested delay with `boot_to_install_ms`, the elapsed time from boot completion to the start of installation.
