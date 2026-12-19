@@ -12,6 +12,7 @@ on:
           - session
           - managed-avd
           - coexist-avd
+          - replace-avd
           - mixed
 
 permissions:
@@ -55,7 +56,7 @@ jobs:
             -run '^TestManagedMixedTransports$'
 
   transport-continuity:
-    if: inputs.experiment == 'emulator' || inputs.experiment == 'managed-avd' || inputs.experiment == 'coexist-avd'
+    if: inputs.experiment == 'emulator' || inputs.experiment == 'managed-avd' || inputs.experiment == 'coexist-avd' || inputs.experiment == 'replace-avd'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -82,7 +83,7 @@ jobs:
           DROIDCTL_RESEARCH_AVD="$AVD_NAME" mise exec -- go test ./internal/adb \
             -run '^TestEmulatorTransportContinuity$' -count=1 -v -timeout 25m
       - name: Record ADB build for managed AVD tests
-        if: inputs.experiment == 'managed-avd' || inputs.experiment == 'coexist-avd'
+        if: inputs.experiment == 'managed-avd' || inputs.experiment == 'coexist-avd' || inputs.experiment == 'replace-avd'
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           adb version
@@ -103,3 +104,11 @@ jobs:
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           mise exec -- go test -race ./internal/adb \
             -run '^TestManagedAVDCoexistence$' -count=1 -v -timeout 15m
+      - name: Check managed session rejection after same-port AVD replacement
+        if: inputs.experiment == 'replace-avd'
+        env:
+          DROIDCTL_REPLACE_RESEARCH_AVD: ${{ env.AVD_NAME }}
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          mise exec -- go test -race ./internal/adb \
+            -run '^TestManagedAVDReplacement$' -count=1 -v -timeout 20m
