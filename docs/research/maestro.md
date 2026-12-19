@@ -184,6 +184,36 @@ Fail if either request reaches the wrong target. Missing observations or failed 
 Require both observers to cover the full interval. Pass only if the original target executes the marker in the uninterrupted run and the replacement receives no stale request.
 This trial alone cannot establish the dispatch guarantee in #15.
 
+#### Offline handoff checks
+
+The [research test](../../internal/adb/handoff_research_test.go) evaluates one private JSON export at a time.
+It does not start Maestro, send ADB requests or collect observations. The repository has no live exporter for the two independent channels yet.
+The [uninterrupted](../../internal/adb/testdata/handoff-steady.json) and [replacement](../../internal/adb/testdata/handoff-replacement.json) examples contain synthetic data.
+
+From the repository root, run the host checks or replay an example with Go.
+
+```sh
+go test ./internal/adb -run '^TestHandoffEvidence$'
+DROIDCTL_HANDOFF_EVIDENCE="$PWD/internal/adb/testdata/handoff-replacement.json" \
+  go test -count=1 -v ./internal/adb -run '^TestMaestroHandoff$'
+```
+
+For a live trial, keep the export outside Git and upload paths. Use the exact JSON field names in the examples. Duplicate keys and unknown fields invalidate the export.
+Use a trusted exporter with these inputs.
+
+- Record a unique `Run`, the pinned playground `Revision`, whether tracking started before Maestro (`TrackedBeforeFlow`) and the original Maestro exit code (`Exit`).
+- Record host events in `Timeline` as they occur. For an uninterrupted run, record `maestro-exit` followed by `probe-attempt`.
+- For a replacement, record `maestro-exit`, `replacement-start`, `replacement-ready` and `probe-attempt` in that order. Record the attempt even when the session blocks dispatch.
+- Identify each emulator by process instance and guest boot. Use independent connection labels for the original managed connection, Maestro and any replacement. Do not use server-local transport IDs.
+- Assign distinct nonces to the opening control (`Before`), an identifiable Maestro request (`Flow`), the droidctl marker (`Probe`) and the closing control (`After`).
+- Export matching ADB OPEN events under `Routing` and guest execution starts under `Execution` in observation order. Include duplicates and unexpected destinations. Set `Complete` only for uninterrupted coverage through the final control.
+- For an uninterrupted run, require all four events in order and record `Outcome` as `sent` for the probe.
+- For a replacement, record `Replacement` and require a fresh closing control on that guest. Record `rejected` only if the original session blocked the probe before dispatch.
+
+A wrong destination, repeated probe or stale dispatch fails the identity check even if a control failed.
+Missing or out-of-order host events and blank identifiers or nonces leave the result inconclusive unless the evidence shows a violation. Both outcomes fail the Go test. A nonzero Maestro exit also fails the test independently of identity.
+The checker trusts the exporter's attribution and coverage claims. Keep collection disabled after a synthetic pass.
+
 ### First-failure trial
 
 For [#46](https://github.com/gkzz/droidctl/issues/46), run the opt-in experiment in droidctl on a disposable emulator.
