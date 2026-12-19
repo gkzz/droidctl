@@ -423,8 +423,8 @@ func killANRProcessGroup(group int) error {
 }
 
 func (trial *anrUnicodeTrial) writeSummary(result, framework string, details ...string) error {
-	if trial.cpuPressure != "" {
-		details = append(details, "CPU pressure before install: `some_avg10="+trial.cpuPressure+"`")
+	if trial.cpuPressure.status != "" {
+		details = append(details, "`"+trial.cpuPressure.logLine()+"`")
 	}
 	if trial.firstAttemptTiming != "" {
 		label := "Unicode"

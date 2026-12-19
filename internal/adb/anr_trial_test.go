@@ -289,8 +289,13 @@ exit 42`,
 			}
 			status := trial.run(ctx)
 			out := captured.Bytes()
-			if tc.name == "wikipedia-install" && trial.cpuPressure != "12.34" {
-				t.Errorf("CPU pressure = %q", trial.cpuPressure)
+			if tc.name == "wikipedia-install" {
+				if trial.cpuPressure.value != "12.34" || trial.cpuPressure.status != "success" {
+					t.Errorf("CPU pressure = status:%q value:%q", trial.cpuPressure.status, trial.cpuPressure.value)
+				}
+				if !strings.Contains(string(out), "CPU pressure before_install: status=success some_avg10=12.34") {
+					t.Errorf("missing CPU pressure log line in %q", out)
+				}
 			}
 			if trial.firstAttemptTiming != "" || strings.Contains(string(out), "maestro_first_attempt_ms=") {
 				t.Fatal("reported a flow duration before starting Maestro")

@@ -262,8 +262,15 @@ Compare the following observations with a successful run.
 
 - The filtered event log records shader generation and SurfaceFlinger boot durations in milliseconds.
   The summary shows the first matching timestamps in UTC for each capture, including any System UI ANR.
+  The checker accepts UTC timestamps with or without `+0000`. It rejects other offsets.
   The checker prefers the Android `am_anr` event and labels recognized startup and input timeouts.
+  Compare `rows` (filtered lines read) with `parsed` (recognized log headers with valid timestamps).
+  For each of `shader` and `sf_boot`, `_candidates` counts lines containing the marker text.
+  The `_matches` count requires a valid header, the expected tag and a recognized duration.
+  Zero candidates means the retained lines lack the marker. If candidates exist but none match, check the timestamp, tag and message format.
 - Before installing Wikipedia, the runner samples `some avg10` from `/proc/pressure/cpu` on the guest.
+  The log and job summary report `success`, `permission_denied`, `missing`, `timeout`, `command_failed` or `invalid_format`.
+  Only a successful reading supplies a numeric value. The summary omits the command output.
   This ten-second CPU pressure average describes scheduling delays. It cannot identify which process caused them.
 - After the trial, a verified transport allows a private Android DropBox query for `system_app_anr`.
   The query has a 15-second timeout and a 1 MiB limit.

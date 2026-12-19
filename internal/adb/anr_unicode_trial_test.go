@@ -43,7 +43,7 @@ type anrUnicodeTrial struct {
 	initialPID, lastPID          string
 	metadataResult               anrMetadataResult
 	firstAttemptTiming           string
-	cpuPressure                  string
+	cpuPressure                  anrCPUPressureResult
 	output                       io.Writer
 }
 
@@ -128,17 +128,11 @@ func (trial *anrUnicodeTrial) run(ctx context.Context) int {
 	return trial.runFlow(ctx, version, time.Now)
 }
 
-func (trial *anrUnicodeTrial) collectCPUPressure(ctx context.Context) string {
-	raw, _, status := trial.device(ctx, 3*time.Second, 4096, "shell", "cat", "/proc/pressure/cpu")
-	if status != 0 {
-		return "unknown"
-	}
-	value, ok := anrCPUPressureAvg10(raw)
-	if !ok {
-		return "unknown"
-	}
-	trial.report("CPU pressure before_install: some_avg10=%s\n", value)
-	return value
+func (trial *anrUnicodeTrial) collectCPUPressure(ctx context.Context) anrCPUPressureResult {
+	raw, stderr, status := trial.device(ctx, 3*time.Second, 4096, "shell", "cat", "/proc/pressure/cpu")
+	result := classifyANRCPUPressure(status, stderr, raw)
+	trial.report("%s\n", result.logLine())
+	return result
 }
 
 func (trial *anrUnicodeTrial) target(ctx context.Context) bool {

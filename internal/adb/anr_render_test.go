@@ -69,3 +69,35 @@ cat <<'END'
 		})
 	}
 }
+
+func TestBootRenderUTCAndCoverage(t *testing.T) {
+	const prefix = "2026-12-19 01:02:03.004 +0000 123 124 I "
+	const shader = "RenderEngine: Shader cache generated 122 shaders in 23913 ms"
+	const boot = "SurfaceFlinger: Boot is finished (24418 ms)"
+	for _, tc := range []struct {
+		name, raw string
+		want      []string
+	}{
+		{"UTC offset", prefix + shader + "\n" + prefix + boot + "\n" + prefix + "am_anr : [0,999,com.android.systemui,123,Input dispatching timed out private]", []string{"rows=3 parsed=3", "shader_candidates=1 shader_matches=1", "sf_boot_candidates=1 sf_boot_matches=1", "shader_ms=23913", "sf_boot_ms=24418", "system_ui_anr_utc=2026-12-19T01:02:03.004Z", "reason=input_timeout"}},
+		{"no markers", prefix + "Watchdog: private", []string{"rows=1 parsed=1", "shader_candidates=0 shader_matches=0", "sf_boot_candidates=0 sf_boot_matches=0"}},
+		{"unrecognized payload", prefix + "RenderEngine: Shader cache generated private\n" + prefix + "SurfaceFlinger: Boot is finished (private)", []string{"rows=2 parsed=2", "shader_candidates=1 shader_matches=0", "sf_boot_candidates=1 sf_boot_matches=0", "shader_ms=unknown", "sf_boot_ms=unknown"}},
+		{"invalid clock", "2026-02-30 01:02:03.004 +0000 123 124 I " + shader + "\n" + strings.Replace(prefix, "+0000", "+0900", 1) + boot, []string{"rows=2 parsed=0", "shader_candidates=1 shader_matches=0", "sf_boot_candidates=1 sf_boot_matches=0", "sf_boot_ms=unknown"}},
+		{"first match", prefix + shader + "\n" + prefix + strings.Replace(shader, "23913", "99999", 1), []string{"shader_candidates=2 shader_matches=2", "shader_ms=23913"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "events")
+			if err := os.WriteFile(path, []byte(tc.raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			got := renderEvidence("reboot", false, path)
+			if strings.Contains(got, "private") {
+				t.Fatal("published private input")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(got, want) {
+					t.Fatalf("missing %q in %q", want, got)
+				}
+			}
+		})
+	}
+}
