@@ -198,6 +198,10 @@ DROIDCTL_HANDOFF_EVIDENCE="$PWD/internal/adb/testdata/handoff-replacement.json" 
   go test -count=1 -v ./internal/adb -run '^TestMaestroHandoff$'
 ```
 
+`TestMaestroHandoff` expects playground commit `2798268c9468b14be320d7a1126c7cee7eaf3bc3` by default.
+For another trial, set `DROIDCTL_HANDOFF_REVISION` to the expected playground commit SHA before replaying the export.
+Use all 40 lowercase hexadecimal digits from the checkout. An empty value selects the default.
+
 For a live trial, keep the export outside Git and upload paths. Use the exact JSON field names in the examples. Duplicate keys and unknown fields invalidate the export.
 Use a trusted exporter with these inputs.
 

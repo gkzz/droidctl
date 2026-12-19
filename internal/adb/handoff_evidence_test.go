@@ -1,6 +1,7 @@
 package adb
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -34,8 +35,15 @@ func (t handoffTarget) known() bool {
 
 func differs(a, b string) bool { return handoffIDPresent(a) && handoffIDPresent(b) && a != b }
 
-func (e handoffEvidence) verdict() string {
-	if e.Replacement != nil && e.Outcome == "sent" {
+var handoffRevisionPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+func (e handoffEvidence) verdict(revision string) string {
+	if revision == "" {
+		revision = anrIncidentRevision
+	}
+	ready := slices.Index(e.Timeline, "replacement-ready")
+	replaced := e.Replacement != nil || (ready >= 0 && ready < slices.Index(e.Timeline, "probe-attempt"))
+	if replaced && e.Outcome == "sent" {
 		return "fail"
 	}
 	if !handoffIDPresent(e.Run) {
@@ -50,7 +58,8 @@ func (e handoffEvidence) verdict() string {
 	// Separate TCP and managed connections must lead to the same process and boot.
 	flow := handoffTarget{e.Original.Process, e.Original.Boot, e.MaestroConnection}
 	expected := []handoffEvent{{e.Run, e.Before, e.Original}, {e.Run, e.Flow, flow}}
-	complete := validNonces && e.Revision == anrIncidentRevision && e.Exit != nil && *e.Exit >= 0 && *e.Exit <= 255 &&
+	complete := validNonces && e.Revision == revision && handoffRevisionPattern.MatchString(revision) &&
+		e.Exit != nil && *e.Exit >= 0 && *e.Exit <= 255 &&
 		e.Original.known() && e.TrackedBeforeFlow && flow.known() && flow.Connection != e.Original.Connection
 	if r := e.Replacement; r != nil {
 		complete = complete && slices.Equal(e.Timeline, []string{"maestro-exit", "replacement-start", "replacement-ready", "probe-attempt"}) &&
@@ -76,7 +85,7 @@ func (e handoffEvidence) verdict() string {
 				target = flow
 			case e.Probe:
 				probes++
-				if e.Replacement != nil || probes > 1 {
+				if replaced || probes > 1 {
 					return "fail"
 				}
 			default:

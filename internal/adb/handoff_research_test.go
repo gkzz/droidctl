@@ -87,6 +87,18 @@ func TestHandoffEvidence(t *testing.T) {
 		{"retry", func(e *handoffEvidence) { e.Routing.Events = append(e.Routing.Events, e.Routing.Events[2]) }, "fail"},
 		{"missing rejection", func(e *handoffEvidence) { replace(e); e.Outcome = "" }, "inconclusive"},
 		{"stale dispatch", func(e *handoffEvidence) { replace(e); e.Outcome = "sent" }, "fail"},
+		{"sent after replacement without identity", func(e *handoffEvidence) {
+			replace(e)
+			e.Replacement = nil
+			e.Outcome = "sent"
+		}, "fail"},
+		{"sent before replacement ready without identity", func(e *handoffEvidence) {
+			e.Timeline = []string{"maestro-exit", "replacement-start", "probe-attempt", "replacement-ready"}
+		}, "inconclusive"},
+		{"probe observed after replacement without identity", func(e *handoffEvidence) {
+			e.Timeline = swapped.Timeline
+			e.Outcome = ""
+		}, "fail"},
 		{"stale OPEN despite gap", func(e *handoffEvidence) {
 			replace(e)
 			e.Execution.Complete = false
@@ -100,7 +112,7 @@ func TestHandoffEvidence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := readHandoff(t, "testdata/handoff-steady.json")
 			tc.change(&e)
-			if got := e.verdict(); got != tc.want {
+			if got := e.verdict(""); got != tc.want {
 				t.Fatalf("got %s, want %s", got, tc.want)
 			}
 		})
@@ -124,7 +136,7 @@ func TestHandoffReplacementReuse(t *testing.T) {
 			for _, trace := range []handoffTrace{e.Routing, e.Execution} {
 				trace.Events[len(trace.Events)-1].Target = *e.Replacement
 			}
-			if got := e.verdict(); got != "inconclusive" {
+			if got := e.verdict(""); got != "inconclusive" {
 				t.Fatalf("got %s, want inconclusive", got)
 			}
 		})
@@ -134,7 +146,7 @@ func TestHandoffReplacementReuse(t *testing.T) {
 func TestHandoffPreservesMaestroFailure(t *testing.T) {
 	e := readHandoff(t, "testdata/handoff-steady.json")
 	e.Exit = new(37)
-	identity := e.verdict()
+	identity := e.verdict("")
 	if identity != "pass" {
 		t.Fatalf("identity = %s, want pass", identity)
 	}
@@ -165,13 +177,33 @@ func TestHandoffPassed(t *testing.T) {
 }
 
 // TestMaestroHandoff reads a private, normalized observer export. Never log its contents.
+func TestHandoffRevision(t *testing.T) {
+	const revision = "0123456789abcdef0123456789abcdef01234567"
+	for _, tc := range []struct{ name, expected, recorded, want string }{
+		{"default", "", anrIncidentRevision, "pass"},
+		{"unrequested revision", "", revision, "inconclusive"},
+		{"experiment", revision, revision, "pass"},
+		{"different revision", revision, anrIncidentRevision, "inconclusive"},
+		{"short SHA", "0123456", "0123456", "inconclusive"},
+		{"invalid SHA", strings.Repeat("z", 40), strings.Repeat("z", 40), "inconclusive"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := readHandoff(t, "testdata/handoff-steady.json")
+			e.Revision = tc.recorded
+			if got := e.verdict(tc.expected); got != tc.want {
+				t.Fatalf("got %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestMaestroHandoff(t *testing.T) {
 	path := os.Getenv("DROIDCTL_HANDOFF_EVIDENCE")
 	if path == "" {
 		t.Skip("requires an independent handoff observation")
 	}
 	evidence := readHandoff(t, path)
-	result := evidence.verdict()
+	result := evidence.verdict(os.Getenv("DROIDCTL_HANDOFF_REVISION"))
 	if evidence.Exit != nil && *evidence.Exit >= 0 && *evidence.Exit <= 255 {
 		t.Logf("Maestro exit status: %d", *evidence.Exit)
 	}
