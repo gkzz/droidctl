@@ -258,12 +258,21 @@ Both reported an assertion failure. The main log reached its size limit in both 
 To repeat experiment C, use the Wikipedia settings above with `reboot_after_boot=true` and `framework_readiness=false`.
 Keep trial E, the default memory setting and the 8192 MB data partition.
 
+Experiments E and F use the same settings as C, including `boot_trial=E`.
+Set `install_delay_seconds=15` for E and `install_delay_seconds=30` for F. The default is 0.
+A nonzero delay requires `research_backend=go` and `boot_only=false`.
+After APK preparation, the runner waits before it checks the device again and samples CPU pressure.
+Compare the requested delay with `boot_to_install_ms`, the elapsed time from boot completion to the start of installation.
+
 Compare the following observations with a successful run.
 
 - The filtered event log records shader generation and SurfaceFlinger boot durations in milliseconds.
   The summary shows the first matching timestamps in UTC for each capture, including any System UI ANR.
   The checker accepts UTC timestamps with or without `+0000`. It rejects other offsets.
-  The checker prefers the Android `am_anr` event and labels recognized startup and input timeouts.
+  The checker prefers the Android `am_anr` event and classifies startup timeouts, input timeouts and broadcasts.
+  `anr_source` identifies the timestamp source (`am_anr`, `activity_manager` or `unknown`).
+  `reason_status` reports `classified`, `empty` or `unrecognized` for a matching event and `no_event` otherwise.
+  The summary omits the raw reason.
   Compare `rows` (filtered lines read) with `parsed` (recognized log headers with valid timestamps).
   For each of `shader` and `sf_boot`, `_candidates` counts lines containing the marker text.
   The `_matches` count requires a valid header, the expected tag and a recognized duration.

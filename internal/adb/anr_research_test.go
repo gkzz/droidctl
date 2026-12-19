@@ -31,6 +31,10 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 		t.Fatal("the research AVD requires Linux")
 	}
 	bootOnly := os.Getenv("DROIDCTL_ANR_BOOT_ONLY") == "true"
+	installDelay, ok := anrInstallDelay(os.Getenv("DROIDCTL_ANR_INSTALL_DELAY_SECONDS"))
+	if !ok || (bootOnly && installDelay != 0) {
+		t.Fatal("expected install delay 0, 15 or 30 seconds, and 0 for boot-only trials")
+	}
 	rebootAfterBoot := os.Getenv("DROIDCTL_ANR_REBOOT_AFTER_BOOT") == "true"
 	observeFramework := os.Getenv("DROIDCTL_ANR_OBSERVE_FRAMEWORK") == "true"
 	if observeFramework && !bootOnly {
@@ -217,7 +221,7 @@ func TestPixelLauncherANRTrial(t *testing.T) {
 
 	trial = anrUnicodeTrial{
 		endpoint: endpoint, checkout: os.Getenv("DROIDCTL_MAESTRO_CHECKOUT"), evidence: evidence,
-		transport: id, bootReady: bootReady, lastPID: monitor.counts.lastPID, output: os.Stdout,
+		transport: id, bootReady: bootReady, installDelay: installDelay, lastPID: monitor.counts.lastPID, output: os.Stdout,
 	}
 	var trialErr error
 	if status := trial.run(ctx); status != 0 {
@@ -423,6 +427,9 @@ func killANRProcessGroup(group int) error {
 }
 
 func (trial *anrUnicodeTrial) writeSummary(result, framework string, details ...string) error {
+	if trial.installTiming != "" {
+		details = append(details, "`"+trial.installTiming+"`")
+	}
 	if trial.cpuPressure.status != "" {
 		details = append(details, "`"+trial.cpuPressure.logLine()+"`")
 	}

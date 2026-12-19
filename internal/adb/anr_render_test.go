@@ -101,3 +101,27 @@ func TestBootRenderUTCAndCoverage(t *testing.T) {
 		})
 	}
 }
+
+func TestSystemUIANRReasonSource(t *testing.T) {
+	const prefix = "2026-12-19 01:02:03.004 +0000 123 124 "
+	const activity = prefix + "E ActivityManager: ANR in com.android.systemui\n"
+	const event = prefix + "I am_anr : [0,999,com.android.systemui,-1,"
+	for _, tc := range []struct{ name, raw, want string }{
+		{"activity only", activity + prefix + "E ActivityManager: Reason: Input dispatching timed out private\n", "reason=unknown anr_source=activity_manager reason_status=no_event"},
+		{"unrecognized", activity + event + "private]\n", "reason=unknown anr_source=am_anr reason_status=unrecognized"},
+		{"missing reason", event + "]\n", "reason=unknown anr_source=am_anr reason_status=empty"},
+		{"broadcast", event + "Broadcast of Intent { private }]\n", "reason=broadcast anr_source=am_anr reason_status=classified"},
+		{"wrong app", prefix + "I am_anr : [0,999,com.example,-1,Input dispatching timed out private]\n", "reason=unknown anr_source=unknown reason_status=no_event"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "events")
+			if err := os.WriteFile(path, []byte(tc.raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			got := renderEvidence("reboot", false, path)
+			if !strings.Contains(got, tc.want) || strings.Contains(got, "private") {
+				t.Fatal(got)
+			}
+		})
+	}
+}

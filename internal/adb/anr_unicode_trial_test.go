@@ -36,7 +36,34 @@ func selectedANRFlow() (anrFlow, bool) {
 	}
 }
 
+func anrInstallDelay(input string) (time.Duration, bool) {
+	switch input {
+	case "", "0":
+		return 0, true
+	case "15":
+		return 15 * time.Second, true
+	case "30":
+		return 30 * time.Second, true
+	default:
+		return 0, false
+	}
+}
+
+func waitBeforeInstall(ctx context.Context, delay time.Duration) error {
+	if delay == 0 {
+		return ctx.Err()
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(delay):
+		return ctx.Err()
+	}
+}
+
 type anrUnicodeTrial struct {
+	installDelay                 time.Duration
+	installTiming                string
 	endpoint, checkout, evidence string
 	transport                    uint64
 	bootReady                    time.Time
@@ -97,6 +124,10 @@ func (trial *anrUnicodeTrial) run(ctx context.Context) int {
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 		trial.report("APK installation blocked: %s is missing, empty, or unreadable.\n", flow.apk)
 		return 1
+	}
+	if err := waitBeforeInstall(ctx, trial.installDelay); err != nil {
+		trial.report("Trial interrupted before APK installation.\n")
+		return anrExitCode(ctx, err)
 	}
 	if !trial.target(ctx) {
 		trial.report("Dedicated AVD transport verification failed before installation.\n")
@@ -270,7 +301,8 @@ func (trial *anrUnicodeTrial) install(ctx context.Context, apk string) int {
 	if !trial.bootReady.IsZero() && !start.Before(trial.bootReady) {
 		timing = strconv.FormatInt(start.Sub(trial.bootReady).Milliseconds(), 10)
 	}
-	trial.report("APK install timing: boot_to_install_ms=%s\n", timing)
+	trial.installTiming = fmt.Sprintf("boot_to_install_ms=%s install_delay_seconds=%d", timing, trial.installDelay/time.Second)
+	trial.report("APK install timing: %s\n", trial.installTiming)
 	// Create the log before invoking install, then retain its original output.
 	installLog, err := os.OpenFile(filepath.Join(trial.evidence, "install.log"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {

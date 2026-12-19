@@ -10,6 +10,14 @@ on:
         options:
           - unicode
           - wikipedia
+      install_delay_seconds:
+        description: Seconds to wait before the pre-install checks for the APK
+        type: choice
+        default: "0"
+        options:
+          - "0"
+          - "15"
+          - "30"
       system_image:
         description: Android x86_64 Google APIs system image
         type: choice
@@ -88,6 +96,7 @@ jobs:
       DROIDCTL_ANR_FLOW: ${{ inputs.flow }}
       DROIDCTL_ANR_AVD: droidctl-pixel-launcher-anr
       DROIDCTL_ANR_BOOT_ONLY: ${{ inputs.boot_only }}
+      DROIDCTL_ANR_INSTALL_DELAY_SECONDS: ${{ inputs.install_delay_seconds }}
       DROIDCTL_ANR_DELAY_ADB: ${{ inputs.delay_adb }}
       DROIDCTL_ANR_BOOT_ANIMATION: ${{ inputs.boot_animation }}
       DROIDCTL_ANR_BOOT_TRIAL: ${{ inputs.boot_trial }}
@@ -112,6 +121,14 @@ jobs:
           DATA_PARTITION_MB: ${{ inputs.data_partition_mb }}
         run: |
           set -euo pipefail
+          case "$DROIDCTL_ANR_INSTALL_DELAY_SECONDS" in
+            0|15|30) ;;
+            *) echo 'install_delay_seconds must be 0, 15, or 30.' >&2; exit 1 ;;
+          esac
+          if [[ "$DROIDCTL_ANR_INSTALL_DELAY_SECONDS" != 0 && ( "$DROIDCTL_ANR_BOOT_ONLY" == true || "$DROIDCTL_ANR_RESEARCH_BACKEND" != go ) ]]; then
+            echo 'A nonzero install delay requires research_backend=go and boot_only=false.' >&2
+            exit 1
+          fi
           if [[ "$DROIDCTL_ANR_OBSERVE_FRAMEWORK" == true && "$DROIDCTL_ANR_BOOT_ONLY" != true ]]; then
             echo 'observe_framework requires boot_only.' >&2
             exit 1

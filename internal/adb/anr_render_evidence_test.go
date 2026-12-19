@@ -42,6 +42,7 @@ func (s bootTimingStats) summary(name string) string {
 // Each capture describes one transport interval. A retained marker does not
 // establish continuous coverage or explain a later test failure.
 func renderEvidence(phase string, partial bool, path string) string {
+	anrSource, reasonStatus := "unknown", "no_event"
 	source := "unavailable"
 	var rows, parsed int
 	shader := bootTimingStats{ms: "unknown", utc: "unknown"}
@@ -82,11 +83,18 @@ func renderEvidence(phase string, partial bool, path string) string {
 			case "am_anr":
 				if m := uiEvent.FindStringSubmatch(row[3]); m != nil && anr == "unknown" {
 					anr = stamp
+					anrSource, reasonStatus = "am_anr", "classified"
 					switch {
 					case strings.Contains(m[1], "failed to complete startup"):
 						reason = "startup_timeout"
 					case strings.Contains(m[1], "Input dispatching timed out"):
 						reason = "input_timeout"
+					case strings.HasPrefix(m[1], "Broadcast of Intent"):
+						reason = "broadcast"
+					case strings.TrimSpace(m[1]) == "":
+						reasonStatus = "empty"
+					default:
+						reasonStatus = "unrecognized"
 					}
 				}
 			case "ActivityManager":
@@ -99,11 +107,12 @@ func renderEvidence(phase string, partial bool, path string) string {
 			source = "partial"
 		}
 	}
-	if anr == "unknown" {
+	if anr == "unknown" && activityANR != "unknown" {
+		anrSource = "activity_manager"
 		anr = activityANR
 	}
-	return fmt.Sprintf("Boot graphics: phase=%s source=%s rows=%d parsed=%d %s %s system_ui_anr_utc=%s reason=%s",
-		phase, source, rows, parsed, shader.summary("shader"), boot.summary("sf_boot"), anr, reason)
+	return fmt.Sprintf("Boot graphics: phase=%s source=%s rows=%d parsed=%d %s %s system_ui_anr_utc=%s reason=%s anr_source=%s reason_status=%s",
+		phase, source, rows, parsed, shader.summary("shader"), boot.summary("sf_boot"), anr, reason, anrSource, reasonStatus)
 }
 
 func systemUIStack(ctx context.Context, id uint64, dir string) string {
