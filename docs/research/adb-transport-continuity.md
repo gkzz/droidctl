@@ -649,9 +649,9 @@ The [probe](../../internal/adb/stock_observer_test.go) boots one Android 17 AVD 
 It sends one control through the dedicated TCP server, stops that server and sends another through the private managed server.
 These are separate discovery sessions. Never compare their transport IDs.
 
-Before the first control, the probe asks Toybox to hash the contents of `/apex/com.android.adbd/bin/adbd` with SHA-256.
-The probe checks the filename in the response and reports the digest or `unknown`. It logs fixed failure labels without exposing raw shell output.
-The path and output format still need verification on the stock image.
+Before the first control, the probe checks a list of candidate `adbd` paths with `test -f` and asks Toybox to hash readable files with SHA-256.
+It checks the filename in each response and reports the digest or `unknown`. It logs fixed failure labels without exposing raw shell output.
+The search stops at the first valid digest. A failed file check alone cannot distinguish a missing file from an access restriction.
 
 Compare the digest with a reference binary whose build records identify the source revision.
 A match identifies the file contents. It cannot establish which daemon handled either request.
@@ -689,6 +689,16 @@ The probe redirected the file to standard input and reported `unknown`. This run
 Both tagged Logcat messages and both LAN tokens were visible. Neither ADB request token appeared in the capture.
 Both messages appeared on the first check. The probe did not exercise the timeout read.
 The two controls used separate discovery sessions. These observations do not attribute a guest process to a connection or prove transport continuity.
+
+[Run 50631809069](https://github.com/gkzz/droidctl/actions/runs/50631809069) at commit [`3162ea0`](https://github.com/gkzz/droidctl/commit/3162ea00ca8e15fe5e1dfdc575c65ec554ee9468) returned `unknown` for `/apex/com.android.adbd/bin/adbd`.
+The file check reported false, so that run did not produce a guest digest.
+The image, build, profile, locale and marker observations matched the previous run. Both Logcat markers and LAN tokens appeared, while neither request token appeared in the capture.
+
+[Run 50632218544](https://github.com/gkzz/droidctl/actions/runs/50632218544) at commit [`58a192f`](https://github.com/gkzz/droidctl/commit/58a192f9fd12b4d2a6c1f56bdfcfff6c9024cb2a) checked six candidate locations: `/system/bin/adbd`, `/apex/com.android.adbd/bin/adbd`, `/apex/com.google.android.adbd/bin/adbd`, `/system_ext/bin/adbd`, `/vendor/bin/adbd` and `/sbin/adbd`.
+Each check logged `unavailable`, and every reported digest was `unknown`.
+The run used image `system-images;android-37.0;google_apis_ps16k;x86_64` at revision 7, the SDK default profile, build `CE2A.260420.051.A3`, locale `en-US` and an empty `persist.sys.locale`.
+Both tagged Logcat markers and both LAN tokens were visible. Neither ADB request token appeared in the capture. Both messages appeared on the first check, so the probe did not exercise the timeout read.
+The candidate checks do not identify a readable guest binary. Transport attribution remains inconclusive.
 
 ##### Where the guest loses the transport argument
 
