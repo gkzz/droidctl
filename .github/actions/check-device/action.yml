@@ -1,0 +1,14 @@
+name: Check Android device with droidctl
+description: Verify that the local ADB server lists exactly one device with the expected serial and state
+inputs:
+  serial:
+    description: Expected serial of the only connected device
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Check the ADB device list
+      shell: bash
+      env:
+        EXPECTED_SERIAL: ${{ inputs.serial }}
+      run: bash "$GITHUB_ACTION_PATH/check.sh"
