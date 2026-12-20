@@ -119,6 +119,41 @@ func TestHandoffEvidence(t *testing.T) {
 	}
 }
 
+// Keep both controls intact. A matching nonce in one stream cannot fill
+// in the other observer's missing probe or connection identity.
+func TestHandoffProbeAttribution(t *testing.T) {
+	for _, channel := range []string{"routing", "execution"} {
+		for _, tc := range []struct {
+			name   string
+			change func(incomplete, other *handoffTrace)
+			want   string
+		}{
+			{"missing probe", func(trace, _ *handoffTrace) {
+				trace.Events = slices.Delete(trace.Events, 2, 3)
+			}, "inconclusive"},
+			{"nonce without connection", func(trace, _ *handoffTrace) {
+				trace.Events[2].Target.Connection = ""
+			}, "inconclusive"},
+			{"wrong connection in other stream", func(trace, other *handoffTrace) {
+				trace.Events[2].Target.Connection = ""
+				other.Events[2].Target.Connection = "unexpected"
+			}, "fail"},
+		} {
+			t.Run(channel+"/"+tc.name, func(t *testing.T) {
+				e := readHandoff(t, "testdata/handoff-steady.json")
+				incomplete, other := &e.Routing, &e.Execution
+				if channel == "execution" {
+					incomplete, other = other, incomplete
+				}
+				tc.change(incomplete, other)
+				if got := e.verdict(""); got != tc.want {
+					t.Fatalf("got %s, want %s", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
 func TestHandoffReplacementReuse(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

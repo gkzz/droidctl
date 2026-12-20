@@ -619,6 +619,29 @@ If no violation appears but a control fails or required evidence is missing, mar
 Pass only if both controls succeed, both records cover the full window and no stale request reaches the replacement.
 Limit the result to the instrumented build and the observed interval.
 
+##### Assess a stock emulator before changing the image
+
+The following assessment uses the Android documentation. We have not verified these observation methods on a running AVD.
+
+| Candidate | Documented scope | Evidence still needed |
+| --- | --- | --- |
+| [Emulator `-tcpdump`](https://developer.android.com/studio/run/emulator-commandline) | Packets on the virtual Ethernet LAN | Show that the capture includes the emulator's incoming ADB `OPEN` and identifies its connection. A host port alone can refer to successive emulators. |
+| [Logcat](https://developer.android.com/tools/logcat) | Android log messages in circular buffers | Show that the guest records the marker at execution start with its originating ADB connection. A matching message alone cannot identify that connection. |
+
+Neither documented interface establishes all the required fields. This leaves stock image support open.
+Before a Maestro trial, check the observers on a disposable instrumented test setup with a known process instance and guest boot.
+
+1. Send distinct control markers on two known connections to the same guest. Verify that each observer can distinguish the connections without copying labels from the other stream.
+2. Repeat after reconnect. Check that the observers distinguish the new connection even if the serial and transport ID stay the same.
+3. If either observer lacks attribution or coverage, record the gap and stop before collecting diagnostics. Identify which observation needs instrumentation before changing the guest image.
+
+The [offline checker](maestro.md#offline-handoff-checks) trusts the exporter to establish independence. Its synthetic tests cover missing probes, missing connection labels and conflicting observations with intact controls.
+Run them without a device from the repository root.
+
+```sh
+go test -race -count=1 ./internal/adb -run '^TestHandoffProbeAttribution$'
+```
+
 ### Conditions for enabling a session
 
 Require a server guarantee that ties the discovered connection to service dispatch.
