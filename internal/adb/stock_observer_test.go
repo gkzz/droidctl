@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gkzz/droidctl/internal/researchemulator"
@@ -53,6 +54,55 @@ func (m stockMarkers) visibility(console, capture string) stockVisibility {
 	return v
 }
 
+func TestWaitStockLogs(t *testing.T) {
+	const first = "I/DroidctlProbe: first\n"
+	const second = "I/DroidctlProbe: second\n"
+	for _, tc := range []struct {
+		name, initial, later   string
+		wantInitial, wantFinal [2]bool
+		elapsed                time.Duration
+	}{
+		{"ready", first + second, "", [2]bool{true, true}, [2]bool{true, true}, 0},
+		{"delayed", first, second, [2]bool{true, false}, [2]bool{true, true}, 100 * time.Millisecond},
+		{"missing first", second, "", [2]bool{false, true}, [2]bool{false, true}, 5 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				initial, final := waitStockLogs(t.Context(), stockMarkers{guest: "first"}, stockMarkers{guest: "second"}, func() string {
+					if time.Since(start) == 0 {
+						return tc.initial
+					}
+					return tc.initial + tc.later
+				})
+				if initial != tc.wantInitial || final != tc.wantFinal || time.Since(start) != tc.elapsed {
+					t.Fatalf("visibility %v -> %v after %v, want %v -> %v after %v", initial, final, time.Since(start), tc.wantInitial, tc.wantFinal, tc.elapsed)
+				}
+			})
+		})
+	}
+}
+
+func waitStockLogs(ctx context.Context, first, second stockMarkers, read func() string) ([2]bool, [2]bool) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	snapshot := func() [2]bool {
+		output := read()
+		return [2]bool{first.visibility(output, "").guest, second.visibility(output, "").guest}
+	}
+	initial := snapshot()
+	seen := initial
+	for !seen[0] || !seen[1] {
+		select {
+		case <-ctx.Done():
+			return initial, seen
+		case <-time.After(100 * time.Millisecond):
+			seen = snapshot()
+		}
+	}
+	return initial, seen
+}
+
 // This opt-in capability probe cannot establish routing or execution identity.
 func TestStockAVDObservers(t *testing.T) {
 	avd := os.Getenv("DROIDCTL_STOCK_RESEARCH_AVD")
@@ -83,6 +133,11 @@ func TestStockAVDObservers(t *testing.T) {
 		t.FailNow()
 	}
 	second := managedStockControl(t)
+	started := time.Now()
+	initial, beforeStop := waitStockLogs(t.Context(), first, second, func() string {
+		return stockOutput(t, console.Name())
+	})
+	t.Logf("tagged logs for controls 1 and 2: initial=%v before stop=%v elapsed=%v", initial, beforeStop, time.Since(started))
 	boot.stopEmulator()
 	if t.Failed() {
 		t.FailNow()

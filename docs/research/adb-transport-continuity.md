@@ -652,7 +652,11 @@ These are separate discovery sessions. Never compare their transport IDs.
 Each request contains a unique token and constructs two more tokens from fragments in the guest.
 One goes to the Android log. The other crosses the virtual LAN to a temporary listener on the [host loopback interface](https://developer.android.com/studio/run/emulator-networking-address).
 The guest must acknowledge the log command and the listener must receive the expected bytes.
-The test searches private emulator output for the tagged message and the capture for the LAN and request tokens. It reports only presence flags for these observations.
+After the second control, the probe checks for both tagged messages immediately and every 100 ms for up to five seconds.
+It reports the initial and final presence flags in control order and the elapsed time. The probe never resends a marker.
+If either message remains missing, the probe still stops the emulator and checks the final output.
+Compare all three observations to identify messages that appeared during the wait or only in the final output.
+The probe also checks the final capture for the LAN and request tokens.
 Keep raw files in the test's temporary directory and outside artifact uploads.
 
 A successful test means the controls ran. It does not certify either observer.
