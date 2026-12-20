@@ -11,7 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +20,21 @@ import (
 )
 
 const anrIncidentRevision = "2798268c9468b14be320d7a1126c7cee7eaf3bc3"
+
+type anrFlow struct {
+	name, revision, apk, maestro string
+}
+
+func selectedANRFlow() (anrFlow, bool) {
+	switch os.Getenv("DROIDCTL_ANR_FLOW") {
+	case "", "unicode":
+		return anrFlow{"unicode", anrIncidentRevision, "demo_app.apk", "2.12.1"}, true
+	case "wikipedia":
+		return anrFlow{"wikipedia", "8ec7a86df33604d76b356e55182bd778aa93ff1b", "wikipedia.apk", "2.13.0"}, true
+	default:
+		return anrFlow{}, false
+	}
+}
 
 type anrUnicodeTrial struct {
 	endpoint, checkout, evidence string
@@ -36,6 +51,11 @@ func (trial *anrUnicodeTrial) report(format string, args ...any) {
 }
 
 func (trial *anrUnicodeTrial) run(ctx context.Context) int {
+	flow, ok := selectedANRFlow()
+	if !ok {
+		return 2
+	}
+	trial.report("Playground flow=%s revision=%s\n", flow.name, flow.revision)
 	version := os.Getenv("DROIDCTL_ANR_ANDROID_VERSION")
 	if version == "" {
 		version = "17"
@@ -48,7 +68,7 @@ func (trial *anrUnicodeTrial) run(ctx context.Context) int {
 		return 1
 	}
 	revision, _, status := trial.command(ctx, 5*time.Second, 1024, "git", "-C", trial.checkout, "rev-parse", "HEAD")
-	if status != 0 || strings.TrimSpace(revision) != anrIncidentRevision {
+	if status != 0 || strings.TrimSpace(revision) != flow.revision {
 		trial.report("Could not verify the pinned incident checkout.\n")
 		return 1
 	}
@@ -65,16 +85,16 @@ func (trial *anrUnicodeTrial) run(ctx context.Context) int {
 		trial.report("APK installation blocked by local/android.env.\n")
 		return 1
 	}
-	const apk = "e2e/apps/demo_app.apk"
+	apk := "e2e/apps/" + flow.apk
 	file, err := os.Open(filepath.Join(trial.checkout, apk))
 	if err != nil {
-		trial.report("APK installation blocked: demo_app.apk is missing, empty, or unreadable.\n")
+		trial.report("APK installation blocked: %s is missing, empty, or unreadable.\n", flow.apk)
 		return 1
 	}
 	info, err := file.Stat()
 	_ = file.Close()
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-		trial.report("APK installation blocked: demo_app.apk is missing, empty, or unreadable.\n")
+		trial.report("APK installation blocked: %s is missing, empty, or unreadable.\n", flow.apk)
 		return 1
 	}
 	if !trial.target(ctx) {
@@ -293,13 +313,15 @@ func (trial *anrUnicodeTrial) install(ctx context.Context, apk string) int {
 	return status
 }
 
-var anrMaestroVersion = regexp.MustCompile(`(^|\s)2\.12\.1($|\s)`)
-
 func (trial *anrUnicodeTrial) runFlow(ctx context.Context, version string, now func() time.Time) int {
+	flow, ok := selectedANRFlow()
+	if !ok {
+		return 2
+	}
 	env := append(os.Environ(),
 		"MISE_CONFIG_FILE="+filepath.Join(trial.checkout, ".config/mise/config.toml"),
-		"ANDROID_VERSION="+version, "E2E_LOCALE=en", "E2E_FLOW=unicode",
-		"E2E_REQUIRE_SCREENSHOT_BASELINE=true", "MAESTRO_HOST=127.0.0.1",
+		"ANDROID_VERSION="+version, "E2E_LOCALE=en", "E2E_FLOW="+flow.name,
+		"E2E_REQUIRE_SCREENSHOT_BASELINE="+strconv.FormatBool(flow.name == "unicode"), "MAESTRO_HOST=127.0.0.1",
 	)
 	filtered := env[:0]
 	for _, entry := range env {
@@ -317,11 +339,11 @@ func (trial *anrUnicodeTrial) runFlow(ctx context.Context, version string, now f
 	if trial.write("maestro-version.log", stderr.data.String()) != nil && status == 0 {
 		status = 1
 	}
-	if status != 0 || !anrMaestroVersion.MatchString(out.data.String()) {
+	if status != 0 || !slices.Contains(strings.Fields(out.data.String()), flow.maestro) {
 		trial.report("Maestro version verification failed.\n")
 		return max(status, 1)
 	}
-	trial.report("Maestro 2.12.1\n")
+	trial.report("Maestro %s\n", flow.maestro)
 	if !trial.target(ctx) {
 		trial.report("Dedicated AVD transport verification failed before the flow.\n")
 		return 1
@@ -330,7 +352,14 @@ func (trial *anrUnicodeTrial) runFlow(ctx context.Context, version string, now f
 	if err != nil {
 		return 1
 	}
-	for _, name := range []string{".maestro/unicode/android.yml", "e2e/baselines/android-" + version + "-unicode-field-en.png"} {
+	files := []string{".maestro/" + flow.name + "/android.yml"}
+	if flow.name == "unicode" {
+		files = append(files, "e2e/baselines/android-"+version+"-unicode-field-en.png")
+	} else {
+		// The pinned Wikipedia task sources this helper from GITHUB_WORKSPACE.
+		files = append(files, "e2e/android_env.sh")
+	}
+	for _, name := range files {
 		dest := filepath.Join(workspace, name)
 		raw, err := os.ReadFile(filepath.Join(trial.checkout, name))
 		if err != nil || os.MkdirAll(filepath.Dir(dest), 0700) != nil || os.WriteFile(dest, raw, 0600) != nil {
@@ -357,7 +386,7 @@ func (trial *anrUnicodeTrial) runFlow(ctx context.Context, version string, now f
 	logErr := log.Close()
 	exitErr := trial.write("maestro-exit-code", strconv.Itoa(status)+"\n")
 	trial.report("Original flow exit code %d\n", status)
-	source := filepath.Join(workspace, "artifacts/maestro/android/unicode")
+	source := filepath.Join(workspace, "artifacts/maestro/android", flow.name)
 	moved := false
 	if info, err := os.Lstat(source); err == nil && info.IsDir() {
 		moved = os.Rename(source, filepath.Join(trial.evidence, "maestro-artifacts")) == nil

@@ -20,7 +20,7 @@ func TestANRSetupFailureDiagnostic(t *testing.T) {
 	}
 	bin := t.TempDir()
 	for name, script := range map[string]string{
-		"git": "printf '%s\\n' 2798268c9468b14be320d7a1126c7cee7eaf3bc3",
+		"git": `if [ "$TEST_INSTALL_CASE" = wikipedia-install ]; then echo 8ec7a86df33604d76b356e55182bd778aa93ff1b; else echo 2798268c9468b14be320d7a1126c7cee7eaf3bc3; fi`,
 		"adb": `if [ "$1" = devices ]; then
   id=1
   if { [ "$TEST_INSTALL_CASE" = metadata-transport-replaced ] && [ -f "$DROIDCTL_ANR_EVIDENCE/metadata-failure-ran" ]; } ||
@@ -33,7 +33,9 @@ func TestANRSetupFailureDiagnostic(t *testing.T) {
     printf 'List of devices attached\nemulator-5554 device transport_id:%s\n' "$id"
   fi
 elif [ "${3:-}" = install ]; then
-  if [ "$#" -ne 5 ] || [ "$1" != -t ] || [ "$2" != 1 ] || [ "$4" != -r ] || [ "$5" != e2e/apps/demo_app.apk ]; then
+  apk=demo_app.apk
+  if [ "$TEST_INSTALL_CASE" = wikipedia-install ]; then apk=wikipedia.apk; fi
+  if [ "$#" -ne 5 ] || [ "$1" != -t ] || [ "$2" != 1 ] || [ "$4" != -r ] || [ "$5" != "e2e/apps/$apk" ]; then
     exit 99
   fi
   install_count=0
@@ -204,6 +206,7 @@ exit 42`,
 		status                       int
 		override, missing            bool
 	}{
+		{"wikipedia-install", "Success", "Maestro version verification failed.", "", 42, false, false},
 		{"install-succeeded", "Success", "Maestro version verification failed.", "", 42, false, false},
 		{"android-16-install", "Success", "Maestro version verification failed.", "", 43, false, false},
 		{"malformed-memory", "synthetic install error", "APK installation failed (adb install, exit=1, reason=unclassified).", "", 1, false, false},
@@ -236,12 +239,18 @@ exit 42`,
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkout, evidence := t.TempDir(), t.TempDir()
+			apk := "demo_app.apk"
+			t.Setenv("DROIDCTL_ANR_FLOW", "")
+			if tc.name == "wikipedia-install" {
+				apk = "wikipedia.apk"
+				t.Setenv("DROIDCTL_ANR_FLOW", "wikipedia")
+			}
 			if !tc.missing {
 				apps := filepath.Join(checkout, "e2e", "apps")
 				if err := os.MkdirAll(apps, 0700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(apps, "demo_app.apk"), []byte("synthetic APK"), 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(apps, apk), []byte("synthetic APK"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -256,7 +265,7 @@ exit 42`,
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			installStatus := tc.status
-			if tc.name == "install-succeeded" || tc.name == "android-16-install" {
+			if tc.name == "wikipedia-install" || tc.name == "install-succeeded" || tc.name == "android-16-install" {
 				installStatus = 0
 			}
 			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
@@ -663,31 +672,43 @@ func TestANRProcessCleansUpDescendants(t *testing.T) {
 	}
 }
 
+func TestANRWikipediaFlow(t *testing.T) {
+	t.Setenv("DROIDCTL_ANR_FLOW", "wikipedia")
+	for _, status := range []int{0, 37} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) { testANRFlowAttempt(t, status, "emulator-5554 device transport_id:1", false) })
+	}
+}
+
 func TestANRUnicodeFlowRetainsOriginalExitAndEvidence(t *testing.T) {
+	t.Setenv("DROIDCTL_ANR_FLOW", "unicode")
 	const online = "emulator-5554 device transport_id:1"
 	for _, status := range []int{0, 37} {
 		t.Run("exit-"+strconv.Itoa(status), func(t *testing.T) {
-			testANRUnicodeAttempt(t, status, online, false)
+			testANRFlowAttempt(t, status, online, false)
 		})
 	}
 	t.Run("start-failure", func(t *testing.T) {
-		testANRUnicodeAttempt(t, 1, online, true)
+		testANRFlowAttempt(t, 1, online, true)
 	})
 	for _, tc := range []struct{ name, rows string }{
 		{"ambiguous", "emulator-5554 device transport_id:1\nemulator-5556 device transport_id:2"},
 		{"replaced", "emulator-5554 device transport_id:2"},
 	} {
-		t.Run(tc.name, func(t *testing.T) { testANRUnicodeAttempt(t, 0, tc.rows, false) })
+		t.Run(tc.name, func(t *testing.T) { testANRFlowAttempt(t, 0, tc.rows, false) })
 	}
 }
 
-func testANRUnicodeAttempt(t *testing.T, status int, rows string, failStart bool) {
+func testANRFlowAttempt(t *testing.T, status int, rows string, failStart bool) {
 	t.Helper()
 	t.Setenv("ANR_TEST_FLOW_STATUS", strconv.Itoa(status))
 	t.Setenv("ANR_TEST_DEVICES", rows)
 	t.Setenv("ANR_TEST_FAIL_START", strconv.FormatBool(failStart))
 	bin, checkout, evidence := t.TempDir(), t.TempDir(), t.TempDir()
-	for _, name := range []string{".maestro/unicode/android.yml", "e2e/baselines/android-17-unicode-field-en.png"} {
+	files := []string{".maestro/unicode/android.yml", "e2e/baselines/android-17-unicode-field-en.png"}
+	if os.Getenv("DROIDCTL_ANR_FLOW") == "wikipedia" {
+		files = []string{".maestro/wikipedia/android.yml", "e2e/android_env.sh"}
+	}
+	for _, name := range files {
 		path := filepath.Join(checkout, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
@@ -702,16 +723,24 @@ if [ "$1" = exec ]; then
   if [ "$ANR_TEST_FAIL_START" = true ]; then
     printf '#!%s/missing-interpreter\n' "$PWD" > "$0"
   fi
-  printf '2.12.1\n'
+  if [ "${DROIDCTL_ANR_FLOW:-}" = wikipedia ]; then echo 2.13.0; else echo 2.12.1; fi
   exit 0
 fi
 [ "$1" = run ] && [ "$2" = maestro:test-android ]
-[ "$ANDROID_VERSION" = 17 ] && [ "$E2E_FLOW" = unicode ] || exit 99
+[ "$ANDROID_VERSION" = 17 ] && [ "$E2E_LOCALE" = en ] || exit 99
+if [ "${DROIDCTL_ANR_FLOW:-}" = wikipedia ]; then
+  [ "$E2E_FLOW" = wikipedia ]
+  [ "$E2E_REQUIRE_SCREENSHOT_BASELINE" = false ]
+  test -f "$GITHUB_WORKSPACE/.maestro/wikipedia/android.yml"
+  test -f "$GITHUB_WORKSPACE/e2e/android_env.sh"
+else
+[ "$E2E_FLOW" = unicode ]
 [ "$E2E_LOCALE" = en ] && [ "$E2E_REQUIRE_SCREENSHOT_BASELINE" = true ] || exit 99
 if [ -n "${E2E_SCREENSHOT_BASELINE:-}" ]; then exit 99; fi
 test -f "$GITHUB_WORKSPACE/.maestro/unicode/android.yml"
 test -f "$GITHUB_WORKSPACE/e2e/baselines/android-17-unicode-field-en.png"
-dir="$GITHUB_WORKSPACE/artifacts/maestro/android/unicode"
+fi
+dir="$GITHUB_WORKSPACE/artifacts/maestro/android/$E2E_FLOW"
 mkdir -p "$dir"
 printf 'fixture debug output\n' > "$dir/maestro.log"
 printf 'first run\n' >> "$ANR_TEST_FLOW_CALLS"
@@ -819,7 +848,7 @@ esac`,
 		if _, err := os.Stat(filepath.Join(evidence, "hierarchy.xml")); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("incomplete hierarchy was published: %v", err)
 		}
-		if marker := launcherANRMarker(evidence); marker != "unknown" {
+		if marker := postFlowANR(evidence).marker("Pixel Launcher"); marker != "unknown" {
 			t.Errorf("unavailable hierarchy classified as %q", marker)
 		}
 	}

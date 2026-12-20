@@ -12,7 +12,7 @@ During droidctl validation, record the exact emulator image and build, reproduce
 
 [Issue #45](https://github.com/gkzz/droidctl/issues/45) tracks the first attempt before adding droidctl diagnostics.
 Use the [Pixel Launcher research workflow](../../.github/workflows/pixel-launcher-anr.yml) on a disposable Ubuntu runner.
-It pins maestro-playground to [the incident revision](https://github.com/gkzz/maestro-playground/tree/2798268c9468b14be320d7a1126c7cee7eaf3bc3).
+The default `unicode` flow pins maestro-playground to [the incident revision](https://github.com/gkzz/maestro-playground/tree/2798268c9468b14be320d7a1126c7cee7eaf3bc3).
 Neither that tree nor the [PR #75 merge](https://github.com/gkzz/maestro-playground/tree/0ecd808504036a6ae62e3d8d36b4b3f78602aef5) contains a root license file. These references describe observed behavior.
 
 ### Comparison settings
@@ -299,6 +299,48 @@ A separate test checks the result immediately after a successful write. It cover
 A complete local write does not prove delivery. The final check and the write remain separate operations, and cancellation cannot recall bytes that the socket has accepted.
 
 The peer executes no shell commands. This control does not verify Maestro or Android guest execution. A reconnect can still occur before the tracker reports the loss, so the test cannot establish continuous transport identity. Keep diagnostics disabled.
+
+#### System UI failures on Android 17
+
+The [playground run](https://github.com/gkzz/maestro-playground/actions/runs/50490009229) used commit `760683a1d2baaadc90fbdae0911a1561532869d5`, Maestro 2.13.0, Android 17, English and the Pixel 9 profile.
+The Unicode job selected `google_apis_ps16k`. The device check used droidctl `17231d9`.
+
+- [Unicode](https://github.com/gkzz/maestro-playground/actions/runs/50490009229/artifacts/17311260805) failed while tapping `Input/Keyboard`, before the screenshot comparison. The comparison passed on retry.
+- [Wikipedia](https://github.com/gkzz/maestro-playground/actions/runs/50490009229/artifacts/17310762238) failed while checking whether “All the world's knowledge” was visible.
+
+The playground detected a System UI ANR after both failures. Both flows passed after one retry.
+The logs do not establish the cause of either failure.
+
+For reproduction, keep this run separate from the Pixel Launcher trial with Maestro 2.12.1.
+Record the image revision, guest build, Emulator and Platform-Tools versions before comparing runs. Those values remain unverified for this run.
+Matching the environment cannot establish transport continuity.
+
+#### Wikipedia trial
+
+The [next Wikipedia run](https://github.com/gkzz/maestro-playground/actions/runs/50501915272/job/155826968118#step:16:107) also failed the English welcome text check.
+The playground again detected a System UI ANR and passed on retry.
+Replaying the [first attempt](https://github.com/gkzz/maestro-playground/actions/runs/50501915272/artifacts/17314969819) through the failed-step checker identified a System UI candidate at `step-005`.
+The Pixel Launcher signature did not match.
+
+In the [Japanese Android 17 job](https://github.com/gkzz/maestro-playground/actions/runs/50635745642/job/156244472406), the droidctl device check passed before Maestro started.
+The [first attempt](https://github.com/gkzz/maestro-playground/actions/runs/50635745642/artifacts/17369709711) had four completed commands and one failed command at sequence number 4.
+The [sanitized panel](../../internal/adb/testdata/anr/system-ui/wikipedia-ja.json) retains the Japanese System UI title and both controls from `step-005`.
+The [offline test](../../internal/adb/anr_flow_test.go) matches System UI and excludes Pixel Launcher. It does not establish why the command failed.
+
+The playground reported two XML syntax errors while checking dismissal, then reported success on the third check and retried once.
+The job passed. The device check tested ADB availability before the flow. It did not detect or dismiss the dialog.
+
+To study the first attempt in droidctl, use the [comparison settings](#comparison-settings) with `-f flow=wikipedia` on a revision containing this option.
+Keep `research_backend=go` and `boot_only=false`. The workflow downloads `wikipedia.apk` from the [pinned playground manifest](https://github.com/gkzz/maestro-playground/blob/8ec7a86df33604d76b356e55182bd778aa93ff1b/e2e/manifest.txt).
+Record the APK SHA-256 because the download URL can serve different bytes.
+
+The runner checks Maestro 2.13.0 and runs the English Wikipedia flow once without a screenshot baseline.
+It preserves the original exit code and leaves the dialog open. No retry or recovery runs.
+The summary reports `wikipedia_text_not_visible` for the welcome text assertion.
+Check `step_system_ui_anr` for the failed step and `system_ui_anr` for the later hierarchy.
+A candidate requires the System UI title and both dialog controls. A missing hierarchy leaves the result unknown.
+If either ANR control appears without a readable title, both app markers report `unknown`.
+Only host tests have verified this droidctl flow so far.
 
 ### First-failure trial
 

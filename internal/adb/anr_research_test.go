@@ -408,7 +408,11 @@ func killANRProcessGroup(group int) error {
 
 func (trial *anrUnicodeTrial) writeSummary(result, framework string, details ...string) error {
 	if trial.firstAttemptTiming != "" {
-		details = append(details, "Unicode first attempt: `"+trial.firstAttemptTiming+"`")
+		label := "Unicode"
+		if flow, _ := selectedANRFlow(); flow.name == "wikipedia" {
+			label = "Wikipedia"
+		}
+		details = append(details, label+" first attempt: `"+trial.firstAttemptTiming+"`")
 	}
 	return writeANRTrialSummary(trial.evidence, result, trial.metadataResult, framework, details...)
 }
@@ -432,15 +436,16 @@ func writeANRTrialSummary(evidence, result string, metadata anrMetadataResult, f
 			installStatus = strings.TrimSpace(string(raw))
 		}
 	}
-	summary := fmt.Sprintf("### Pixel Launcher ANR trial\n\n- Trial: %s\n- Metadata completeness: %s\n- APK install: %s\n- Maestro flow exit code: %s\n", result, metadataStatus, installStatus, exitStatus)
+	summary := fmt.Sprintf("### Android ANR trial\n\n- Trial: %s\n- Metadata completeness: %s\n- APK install: %s\n- Maestro flow exit code: %s\n", result, metadataStatus, installStatus, exitStatus)
 	if metadata.saveFailed {
 		summary += "- Metadata evidence save: failed\n"
 	}
 	if exitStatus != "unavailable" && exitStatus != "0" {
-		markers := fmt.Sprintf("maestro_failure=%s pixel_launcher_anr=%s", maestroFailure(evidence), launcherANRMarker(evidence))
+		post := postFlowANR(evidence)
+		markers := fmt.Sprintf("maestro_failure=%s pixel_launcher_anr=%s system_ui_anr=%s", maestroFailure(evidence), post.marker("Pixel Launcher"), post.marker("System UI"))
 		fmt.Println(markers)
 		shot, marker := failedStepEvidence(evidence)
-		step := fmt.Sprintf("step_screenshot=%s step_pixel_launcher_anr=%s", shot, marker)
+		step := fmt.Sprintf("step_screenshot=%s step_pixel_launcher_anr=%s step_system_ui_anr=%s", shot, marker.marker("Pixel Launcher"), marker.marker("System UI"))
 		fmt.Println(step)
 		summary += "- Maestro failed step: `" + step + "`\n"
 		summary += "- Post-flow evidence: `" + markers + "`\n"
