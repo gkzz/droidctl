@@ -700,6 +700,16 @@ The run used image `system-images;android-37.0;google_apis_ps16k;x86_64` at revi
 Both tagged Logcat markers and both LAN tokens were visible. Neither ADB request token appeared in the capture. Both messages appeared on the first check, so the probe did not exercise the timeout read.
 The candidate checks do not identify a readable guest binary. Transport attribution remains inconclusive.
 
+The optional `hash-as-root` workflow input defaults to false. Use it only with a disposable userdebug emulator.
+After the ordinary checks, the probe checks the build type and emulator properties before requesting `su 0` for one fixed Toybox hash command.
+The probe does not restart the daemon.
+
+[Run 50632879868](https://github.com/gkzz/droidctl/actions/runs/50632879868) at commit `691831e` enabled this input on the same Android 17 image and SDK default profile.
+The build was `CE2A.260420.051.A3` with `ro.product.locale=en-US` and an empty `persist.sys.locale`.
+The command for `/apex/com.android.adbd/bin/adbd` failed and the digest remained `unknown`.
+The failure label cannot distinguish a failed privilege request from a failed hash command.
+Both Logcat markers appeared on the first check. The capture contained both LAN tokens and neither request token.
+
 ##### Where the guest loses the transport argument
 
 These findings cover the Apache 2.0 sources at the [AOSP revision above](#source-findings). We have not matched that revision to the guest binary.

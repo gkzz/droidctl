@@ -392,3 +392,38 @@ func stockAdbdDigest(output, path string) string {
 	}
 	return "unknown"
 }
+
+func TestStockRootHashService(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires a POSIX shell")
+	}
+	const command = "/system/bin/su 0 /system/bin/toybox sha256sum /apex/com.android.adbd/bin/adbd"
+	if strings.Count(stockRootHashService, "/system/bin/su") != 1 || !strings.Contains(stockRootHashService, command) {
+		t.Fatal("expected one fixed adbd hash command")
+	}
+	// Replace the full privilege request before evaluating the guest guards.
+	script := strings.Replace(strings.TrimPrefix(stockRootHashService, "shell:"), command, "echo requested", 1)
+	for _, tc := range []struct{ build, kernel, boot, want string }{
+		{"userdebug", "1", "", "requested"},
+		{"userdebug", "", "1", "requested"},
+		{"userdebug", "", "", "skipped"},
+		{"user", "1", "1", "skipped"},
+		{"", "", "", "skipped"},
+	} {
+		stub := `getprop() {
+  case "$1" in
+    ro.build.type) echo "$BUILD" ;;
+    ro.kernel.qemu) echo "$KERNEL" ;;
+    ro.boot.qemu) echo "$BOOT" ;;
+  esac
+}
+`
+		cmd := exec.CommandContext(t.Context(), sh, "-c", stub+script)
+		cmd.Env = []string{"PATH=/nonexistent", "BUILD=" + tc.build, "KERNEL=" + tc.kernel, "BOOT=" + tc.boot}
+		out, err := cmd.CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != tc.want {
+			t.Fatalf("build=%q kernel=%q boot=%q: expected %s, got %q (%v)", tc.build, tc.kernel, tc.boot, tc.want, out, err)
+		}
+	}
+}
