@@ -13,6 +13,7 @@ on:
           - managed-avd
           - coexist-avd
           - replace-avd
+          - stock-observers
           - handoff
           - handoff-routing
           - mixed
@@ -88,7 +89,7 @@ jobs:
             -run '^TestManagedMixedTransports$'
 
   transport-continuity:
-    if: inputs.experiment == 'emulator' || inputs.experiment == 'managed-avd' || inputs.experiment == 'coexist-avd' || inputs.experiment == 'replace-avd'
+    if: inputs.experiment == 'emulator' || inputs.experiment == 'managed-avd' || inputs.experiment == 'coexist-avd' || inputs.experiment == 'replace-avd' || inputs.experiment == 'stock-observers'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -115,7 +116,7 @@ jobs:
           DROIDCTL_RESEARCH_AVD="$AVD_NAME" mise exec -- go test ./internal/adb \
             -run '^TestEmulatorTransportContinuity$' -count=1 -v -timeout 25m
       - name: Record ADB build for managed AVD tests
-        if: inputs.experiment == 'managed-avd' || inputs.experiment == 'coexist-avd' || inputs.experiment == 'replace-avd'
+        if: inputs.experiment == 'managed-avd' || inputs.experiment == 'coexist-avd' || inputs.experiment == 'replace-avd' || inputs.experiment == 'stock-observers'
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           adb version
@@ -144,3 +145,11 @@ jobs:
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           mise exec -- go test -race ./internal/adb \
             -run '^TestManagedAVDReplacement$' -count=1 -v -timeout 20m
+      - name: Check marker visibility on a stock AVD
+        if: inputs.experiment == 'stock-observers'
+        env:
+          DROIDCTL_STOCK_RESEARCH_AVD: ${{ env.AVD_NAME }}
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          mise exec -- go test -race ./internal/adb \
+            -run '^TestStockAVDObservers$' -count=1 -v -timeout 15m

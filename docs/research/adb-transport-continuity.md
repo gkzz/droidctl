@@ -642,6 +642,23 @@ Run them without a device from the repository root.
 go test -race -count=1 ./internal/adb -run '^TestHandoffProbeAttribution$'
 ```
 
+##### Stock AVD visibility probe
+
+Run `stock-observers` in the [manual workflow](../../.github/workflows/adb-emulator-research.yml) on a disposable runner.
+The [probe](../../internal/adb/stock_observer_test.go) boots one Android 17 AVD with filtered [Logcat output and virtual LAN capture](https://developer.android.com/studio/run/emulator-commandline).
+It sends one control through the dedicated TCP server, stops that server and sends another through the private managed server.
+These are separate discovery sessions. Never compare their transport IDs.
+
+Each request contains a unique token and constructs two more tokens from fragments in the guest.
+One goes to the Android log. The other crosses the virtual LAN to a temporary listener on the [host loopback interface](https://developer.android.com/studio/run/emulator-networking-address).
+The guest must acknowledge the log command and the listener must receive the expected bytes.
+The test searches private emulator output for the tagged message and the capture for the LAN and request tokens. It reports only presence flags for these observations.
+Keep raw files in the test's temporary directory and outside artifact uploads.
+
+A successful test means the controls ran. It does not certify either observer.
+A missing LAN token leaves the capture uncalibrated. Even a matching request token would require packet decoding and connection attribution.
+A tagged log message alone cannot identify the connection or establish execution start. Keep the handoff verdict inconclusive.
+
 ### Conditions for enabling a session
 
 Require a server guarantee that ties the discovered connection to service dispatch.
