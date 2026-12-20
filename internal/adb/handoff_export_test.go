@@ -1,12 +1,15 @@
 package adb
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHandoffExport(t *testing.T) {
@@ -186,5 +189,89 @@ func TestHandoffPublishAfterWrite(t *testing.T) {
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != "{}" {
 		t.Fatalf("expected complete evidence, got %q, %v", data, err)
+	}
+}
+
+func TestHandoffConcurrentPublication(t *testing.T) {
+	dir := t.TempDir()
+	type result struct {
+		run string
+		err error
+	}
+	results := make(chan result, 2)
+	start := make(chan struct{})
+	for _, run := range []string{"first", "second"} {
+		go func() {
+			<-start
+			err := writeHandoff(dir, handoffEvidence{handoffHost: handoffHost{Run: run}})
+			results <- result{run, err}
+		}()
+	}
+	close(start)
+	a, b := <-results, <-results
+	if (a.err == nil) == (b.err == nil) {
+		t.Fatalf("expected exactly one publisher to succeed, got %v and %v", a.err, b.err)
+	}
+	if a.err != nil {
+		a = b
+	}
+	path := filepath.Join(dir, "evidence.json")
+	if got := readHandoff(t, path); got.Run != a.run {
+		t.Fatal("published evidence does not match the successful writer")
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm()&0077 != 0 {
+		t.Fatal("expected owner-only evidence")
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Fatal("expected only the published evidence file")
+	}
+}
+
+// Exit the test child mid-write so neither Close nor deferred cleanup runs.
+func TestHandoffInterruptedPublication(t *testing.T) {
+	const interrupted = 23
+	if len(os.Args) == 4 && os.Args[2] == "--" && os.Args[3] == "interrupt-handoff-write" {
+		err := publishHandoff(".", func(f *os.File) error {
+			if _, err := f.WriteString("{"); err != nil {
+				return err
+			}
+			os.Exit(interrupted)
+			return nil
+		})
+		t.Fatalf("child returned from publication: %v", err)
+	}
+
+	dir := t.TempDir()
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "-test.run=^TestHandoffInterruptedPublication$", "--", "interrupt-handoff-write")
+	cmd.Dir = dir
+	var exit *exec.ExitError
+	if err := cmd.Run(); !errors.As(err, &exit) || exit.ExitCode() != interrupted {
+		t.Fatalf("expected interrupted writer, got %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || !strings.HasSuffix(entries[0].Name(), ".partial") {
+		t.Fatalf("expected only a partial file, got %v, %v", entries, err)
+	}
+	partial := filepath.Join(dir, entries[0].Name())
+	info, err := os.Stat(partial)
+	if err != nil || info.Mode().Perm()&0077 != 0 {
+		t.Fatal("expected owner-only partial file")
+	}
+	e := readHandoff(t, "testdata/handoff-steady.json")
+	if err := writeHandoff(dir, e); err != nil {
+		t.Fatal(err)
+	}
+	if got := readHandoff(t, filepath.Join(dir, "evidence.json")); got.verdict("") != "pass" {
+		t.Fatal("retry did not publish complete evidence")
+	}
+	if data, err := os.ReadFile(partial); err != nil || string(data) != "{" {
+		t.Fatal("retry changed the interrupted writer's file")
 	}
 }

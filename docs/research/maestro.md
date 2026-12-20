@@ -248,6 +248,19 @@ It never overwrites an existing file. An interruption can leave a private `evide
 A successful export only confirms file creation. Missing streams, malformed records, gaps and mismatched run or channel labels invalidate coverage.
 The checker still evaluates attributable events for violations. Keep diagnostics disabled.
 
+#### Evidence publication checks
+
+The [publication tests](../../internal/adb/handoff_export_test.go) passed ten times each on ext4 and tmpfs under Linux x86-64 (WSL2).
+Two concurrent writers produced one owner-only file containing the successful writer's record. Neither writer left a temporary file.
+The final path stayed absent during a partial write, and a failed encoding allowed a retry. A child process also exited after writing one byte, before it could close the file or run deferred cleanup.
+Only a private partial file remained. A retry published complete evidence without changing that file. These tests did not simulate power loss.
+
+To repeat the checks from the repository root, set `root` to a writable temporary directory on the filesystem under test.
+
+```sh
+go test -race -count=10 -exec "env TMPDIR=${root:?}" ./internal/adb -run '^TestHandoff(ConcurrentPublication|InterruptedPublication|WriteRetry|PublishAfterWrite)$'
+```
+
 ### First-failure trial
 
 For [#46](https://github.com/gkzz/droidctl/issues/46), run the opt-in experiment in droidctl on a disposable emulator.
