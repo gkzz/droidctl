@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -23,6 +24,9 @@ func TestStockMarkerVisibility(t *testing.T) {
 		want                   stockVisibility
 	}{
 		{"empty", "", "", stockVisibility{}},
+		{"tag with prefix", "I/OtherDroidctlProbe: guest123", "", stockVisibility{}},
+		{"tag with suffix", "I/DroidctlProbeExtra: guest123", "", stockVisibility{}},
+		{"threadtime", "12-20 09:10:21.123  456  456 I DroidctlProbe: guest123", "", stockVisibility{guest: true}},
 		{"command text only", "shell:log -t DroidctlProbe guest123", "route123", stockVisibility{route: true}},
 		{"no matching tag", "I/Other: guest123\nI/DroidctlProbe: guest1234", "lan123", stockVisibility{lan: true}},
 		{"tag on previous line", "I/DroidctlProbe: other\nguest123\n", "", stockVisibility{}},
@@ -40,15 +44,15 @@ func TestStockMarkerVisibility(t *testing.T) {
 type stockMarkers struct{ guest, lan, route string }
 type stockVisibility struct{ guest, lan, route bool }
 
+var stockLogTag = regexp.MustCompile(`(?:^|\s)I(?:/|\s+)DroidctlProbe(?:\(\s*\d+\))?\s*:`)
+
 func (m stockMarkers) visibility(console, capture string) stockVisibility {
 	v := stockVisibility{lan: strings.Contains(capture, m.lan), route: strings.Contains(capture, m.route)}
 	for line := range strings.Lines(console) {
-		if tag, body, ok := strings.Cut(line, "DroidctlProbe"); ok && !strings.Contains(tag, "shell:") {
-			_, message, found := strings.Cut(body, ":")
-			if found && strings.TrimSpace(message) == m.guest {
-				v.guest = true
-				break
-			}
+		match := stockLogTag.FindStringIndex(line)
+		if match != nil && !strings.Contains(line[:match[0]], "shell:") && strings.TrimSpace(line[match[1]:]) == m.guest {
+			v.guest = true
+			break
 		}
 	}
 	return v
@@ -83,6 +87,25 @@ func TestWaitStockLogs(t *testing.T) {
 	}
 }
 
+func TestWaitStockLogsBeforeDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		initial, final := waitStockLogs(t.Context(), stockMarkers{guest: "first"}, stockMarkers{guest: "second"}, func() string {
+			// Offset the polls so the last timer fires after the deadline.
+			if time.Since(start) == 0 {
+				time.Sleep(time.Millisecond)
+			}
+			if time.Since(start) < 4950*time.Millisecond {
+				return "I/DroidctlProbe: first\n"
+			}
+			return "I/DroidctlProbe: first\nI/DroidctlProbe: second\n"
+		})
+		if initial != [2]bool{true, false} || final != [2]bool{true, true} || time.Since(start) != 5*time.Second {
+			t.Fatalf("visibility %v -> %v after %v", initial, final, time.Since(start))
+		}
+	})
+}
+
 func waitStockLogs(ctx context.Context, first, second stockMarkers, read func() string) ([2]bool, [2]bool) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -95,7 +118,7 @@ func waitStockLogs(ctx context.Context, first, second stockMarkers, read func() 
 	for !seen[0] || !seen[1] {
 		select {
 		case <-ctx.Done():
-			return initial, seen
+			return initial, snapshot()
 		case <-time.After(100 * time.Millisecond):
 			seen = snapshot()
 		}
