@@ -34,16 +34,24 @@ func exportHandoff(dir string) error {
 }
 
 func writeHandoff(dir string, e handoffEvidence) error {
-	f, err := os.OpenFile(filepath.Join(dir, "evidence.json"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	return publishHandoff(dir, func(f *os.File) error {
+		return json.MarshalWrite(f, e)
+	})
+}
+
+func publishHandoff(dir string, write func(*os.File) error) error {
+	f, err := os.CreateTemp(dir, "evidence-*.partial")
 	if err != nil {
-		return errors.New("cannot create new handoff evidence file")
+		return errors.New("cannot create temporary handoff evidence file")
 	}
-	err = json.MarshalWrite(f, e)
+	defer func() { _ = os.Remove(f.Name()) }()
+	err = write(f)
 	if closeErr := f.Close(); err != nil || closeErr != nil {
-		if removeErr := os.Remove(f.Name()); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-			return errors.New("cannot finish or remove incomplete handoff evidence file")
-		}
 		return errors.New("cannot finish handoff evidence file")
+	}
+	// Link publishes the complete file only if the destination is still absent.
+	if err := os.Link(f.Name(), filepath.Join(dir, "evidence.json")); err != nil {
+		return errors.New("cannot publish new handoff evidence file")
 	}
 	return nil
 }

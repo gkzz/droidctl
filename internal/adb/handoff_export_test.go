@@ -2,6 +2,7 @@ package adb
 
 import (
 	"encoding/json/v2"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -153,6 +154,9 @@ func TestHandoffWriteRetry(t *testing.T) {
 	if err := writeHandoff(dir, bad); err == nil {
 		t.Fatal("accepted invalid UTF-8")
 	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("expected empty directory after failed write, got %v, %v", entries, err)
+	}
 	if err := writeHandoff(dir, e); err != nil {
 		t.Fatalf("retry after failed write: %v", err)
 	}
@@ -161,5 +165,26 @@ func TestHandoffWriteRetry(t *testing.T) {
 	}
 	if got := readHandoff(t, filepath.Join(dir, "evidence.json")); got.Run != e.Run {
 		t.Fatal("lost original evidence")
+	}
+}
+
+func TestHandoffPublishAfterWrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "evidence.json")
+	err := publishHandoff(dir, func(f *os.File) error {
+		if _, err := f.WriteString("{"); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("expected no evidence file during write, got %v", err)
+		}
+		_, err := f.WriteString("}")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "{}" {
+		t.Fatalf("expected complete evidence, got %q, %v", data, err)
 	}
 }

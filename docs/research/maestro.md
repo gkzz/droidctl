@@ -243,7 +243,8 @@ DROIDCTL_HANDOFF_DIR="${DROIDCTL_HANDOFF_DIR:?}" go test -count=1 ./internal/adb
   DROIDCTL_HANDOFF_EVIDENCE="$DROIDCTL_HANDOFF_DIR/evidence.json" go test -count=1 -v ./internal/adb -run '^TestMaestroHandoff$'
 ```
 
-The exporter creates `evidence.json` with owner-only access and refuses to overwrite it.
+Use a filesystem that supports hard links. The exporter writes an owner-only temporary file and closes it before linking it to `evidence.json`.
+It never overwrites an existing file. An interruption can leave a private `evidence-*.partial` file, which does not block a retry.
 A successful export only confirms file creation. Missing streams, malformed records, gaps and mismatched run or channel labels invalidate coverage.
 The checker still evaluates attributable events for violations. Keep diagnostics disabled.
 
