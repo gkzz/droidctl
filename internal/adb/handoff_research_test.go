@@ -119,6 +119,50 @@ func TestHandoffEvidence(t *testing.T) {
 	}
 }
 
+// Keep both controls intact. A matching nonce in one stream cannot fill
+// in the other observer's missing probe or connection identity.
+func TestHandoffProbeAttribution(t *testing.T) {
+	const probeIndex = 2 // Before, Flow, Probe, After in the steady fixture.
+	for _, channel := range []string{"routing", "execution"} {
+		for _, tc := range []struct {
+			name   string
+			change func(incomplete, other *handoffTrace)
+			want   string
+		}{
+			{"missing probe", func(trace, _ *handoffTrace) {
+				trace.Events = slices.Delete(trace.Events, probeIndex, probeIndex+1)
+			}, "inconclusive"},
+			{"nonce without connection", func(trace, _ *handoffTrace) {
+				trace.Events[probeIndex].Target.Connection = ""
+			}, "inconclusive"},
+			{"missing probe with wrong connection in other stream", func(trace, other *handoffTrace) {
+				trace.Events = slices.Delete(trace.Events, probeIndex, probeIndex+1)
+				other.Events[probeIndex].Target.Connection = "unexpected"
+			}, "fail"},
+			{"missing connection with wrong connection in other stream", func(trace, other *handoffTrace) {
+				trace.Events[probeIndex].Target.Connection = ""
+				other.Events[probeIndex].Target.Connection = "unexpected"
+			}, "fail"},
+		} {
+			t.Run(channel+"/"+tc.name, func(t *testing.T) {
+				e := readHandoff(t, "testdata/handoff-steady.json")
+				if len(e.Routing.Events) <= probeIndex || len(e.Execution.Events) <= probeIndex ||
+					e.Routing.Events[probeIndex].Nonce != e.Probe || e.Execution.Events[probeIndex].Nonce != e.Probe {
+					t.Fatalf("expected probe at event index %d in both steady traces", probeIndex)
+				}
+				incomplete, other := &e.Routing, &e.Execution
+				if channel == "execution" {
+					incomplete, other = other, incomplete
+				}
+				tc.change(incomplete, other)
+				if got := e.verdict(""); got != tc.want {
+					t.Fatalf("got %s, want %s", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
 func TestHandoffReplacementReuse(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
