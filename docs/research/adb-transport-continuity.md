@@ -663,6 +663,13 @@ A successful test means the controls ran. It does not certify either observer.
 A missing LAN token leaves the capture uncalibrated. Even a matching request token would require packet decoding and connection attribution.
 A tagged log message alone cannot identify the connection or establish execution start. Keep the handoff verdict inconclusive.
 
+In [run 50605676549](https://github.com/gkzz/droidctl/actions/runs/50605676549), both tagged messages appeared in the first check and remained visible after shutdown.
+The probe needed no polling interval, so this run did not exercise delayed delivery.
+The final capture contained both LAN tokens and neither ADB request token. The originating connection remains unknown.
+
+The run used the SDK default hardware profile with `system-images;android-37.0;google_apis_ps16k;x86_64` and build `CE2A.260420.051.A3`.
+The guest reported `ro.product.locale=en-US` and an empty `persist.sys.locale`.
+
 ### Conditions for enabling a session
 
 Require a server guarantee that ties the discovered connection to service dispatch.
