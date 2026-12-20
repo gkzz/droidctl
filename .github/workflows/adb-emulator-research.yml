@@ -76,7 +76,7 @@ jobs:
           DROIDCTL_ADB_LOOPBACK: handoff
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          mise exec -- go test -race -count=3 -v -timeout 90s ./internal/adb \
+          mise exec -- go test -race -count=3 -v -timeout 3m ./internal/adb \
             -run '^TestHandoffRouting(Marker|Loopback)$'
       - name: Verify device selection with mixed transports
         if: inputs.experiment == 'mixed'

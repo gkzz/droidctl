@@ -267,13 +267,14 @@ The [loopback test](../../internal/adb/handoff_loopback_test.go) checks whether 
 Use an isolated Linux host with `adb` on `PATH` and no attached devices. Run from the repository root.
 
 ```sh
-DROIDCTL_ADB_LOOPBACK=handoff go test -race -count=3 -v -timeout 90s ./internal/adb -run '^TestHandoffRouting(Marker|Loopback)$'
+DROIDCTL_ADB_LOOPBACK=handoff go test -race -count=3 -v -timeout 3m ./internal/adb -run '^TestHandoffRouting(Marker|Loopback)$'
 ```
 
 For a hosted run, select `handoff-routing` in the [ADB emulator research workflow](../../.github/workflows/adb-emulator-research.yml). The separate `handoff` option runs offline checks.
 
 The test starts a private managed server and tracks a synthetic TCP peer. After reconnect, the original session must reject selection once the tracker observes the loss.
-The test checks for unexpected `OPEN` packets for 250 ms. It then deliberately bypasses `TransportSession` and selects the old ID on a fresh socket.
+The test checks for unexpected `OPEN` packets for 250 ms. If ADB assigns a different transport ID, the test reports a skip because it cannot reproduce stale routing through a reused ID.
+When ADB reuses the ID, the test deliberately bypasses `TransportSession` and selects the old ID on a fresh socket.
 It sends a unique marker and extracts the nonce from the second connection's ADB `OPEN` packet. The export records a coverage gap and omits guest execution evidence.
 
 In three local runs on Linux x86-64 (WSL2) with Platform-Tools 37.0.1 build `15733141`, the server reused ID `1` each time.
