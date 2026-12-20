@@ -120,6 +120,12 @@ func TestHandoffRoutingLoopback(t *testing.T) {
 // Synthetic peers only. The observer verifies OPEN independently of the write.
 // Loss can still precede the tracker notification.
 func (s *TransportSession) sendHandoffMarker(ctx context.Context, nonce string) error {
+	return s.sendMarkerVia(ctx, nonce, s.server.exchange)
+}
+
+func (s *TransportSession) sendMarkerVia(ctx context.Context, nonce string,
+	exchange func(context.Context, string, func(net.Conn) error) error,
+) error {
 	if err := s.err(); err != nil {
 		return err
 	}
@@ -128,18 +134,34 @@ func (s *TransportSession) sendHandoffMarker(ctx context.Context, nonce string) 
 	interrupt := context.AfterFunc(s.ctx, cancel)
 	defer interrupt()
 	selector := "host:transport-id:" + strconv.FormatUint(s.id, 10)
-	err := s.server.exchange(ctx, selector, func(conn net.Conn) error {
+	err := exchange(ctx, selector, func(conn net.Conn) error {
 		return s.writeSelectedMarker(ctx, conn, nonce)
 	})
 	if err != nil {
 		s.stop(err)
 	}
-	return s.err()
+	return markerDispatchError(s.err(), err)
+}
+
+// The tracker, write and exchange can report the same cause. Keep distinct
+// errors from each layer, including a socket error after tracker cancellation.
+func markerDispatchError(sessionErr, exchangeErr error) error {
+	if exchangeErr == nil || errors.Is(sessionErr, exchangeErr) {
+		return sessionErr
+	}
+	if group, ok := exchangeErr.(interface{ Unwrap() []error }); ok {
+		for _, cause := range group.Unwrap() {
+			sessionErr = markerDispatchError(sessionErr, cause)
+		}
+		return sessionErr
+	}
+	return errors.Join(sessionErr, exchangeErr)
 }
 
 func (s *TransportSession) writeSelectedMarker(ctx context.Context, conn net.Conn, nonce string) error {
 	if err := errors.Join(s.err(), ctx.Err(), context.Cause(s.server.ctx)); err != nil {
 		return err
 	}
-	return writeADBRequest(conn, "shell:echo droidctl-"+nonce)
+	err := writeADBRequest(conn, "shell:echo droidctl-"+nonce)
+	return errors.Join(err, s.err(), ctx.Err(), context.Cause(s.server.ctx))
 }
