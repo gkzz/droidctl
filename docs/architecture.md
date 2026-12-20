@@ -7,6 +7,9 @@ Follow the [design principles](design-principles.md) when designing or reviewing
 ## Current CLI and planned features
 
 The [CLI](../internal/cli/run.go) currently exposes `droidctl device list`. The [ADB client](../internal/adb/client.go) runs `adb devices -l` through the executor.
+The client passes the configured host and port to `adb` with `-H` and `-P`. Use `--adb-host` and `--adb-port` to change the server.
+The dotted line shows the devices the server tracks. Listing devices queries the server without sending a command to each device.
+
 Transport experiments start a [private ADB server](../internal/adb/managed.go) and send requests over a Unix socket.
 The CLI does not yet use this server for diagnostics or recovery.
 
@@ -15,6 +18,8 @@ flowchart LR
     CLI["droidctl device list"] --> Client["ADB client"]
     Client --> Executor["Process runner"]
     Executor --> Command["adb devices -l"]
+    Command --> Configured["Configured ADB server"]
+    Configured -. tracks .-> Targets["Android devices and emulators"]
 
     Research["Transport experiments"] --> Managed["Managed server client"]
     Managed --> Socket["Private Unix socket"]
@@ -53,11 +58,13 @@ An operation already in progress needs separate evidence. In the [socket experim
 | The simulated server saw EOF before the write resumed | No marker bytes reached that socket. |
 | The control kept the socket open and the server received the full marker | The request reached the server. Device routing and execution remain unknown. |
 
-The error alone cannot distinguish these outcomes. Stop on loss and do not retry or select a replacement.
+The error alone cannot distinguish these outcomes.
+On transport loss, droidctl must stop sending requests. It must not retry the request or select a replacement transport.
 The marker helpers exist only in tests. Keep device services disabled until discovery and dispatch can bind to the same transport.
 
 ## Proposed CI handoff
 
 The test runner owns the first test result. Preserve it before any diagnostic work or recovery decision.
 Use the [handoff trial](research/maestro.md#proposed-handoff-trial) to verify routing and guest execution independently on a disposable emulator.
-Skip collection when target continuity is unknown. Keep [recovery explicit](adr/0003-opt-in-recovery.md) and leave retry policy with the runner.
+Skip collection when target continuity is unknown. Keep [recovery explicit](adr/0003-opt-in-recovery.md).
+The test runner decides whether to start a new test attempt.
