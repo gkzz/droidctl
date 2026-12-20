@@ -272,16 +272,21 @@ DROIDCTL_ADB_LOOPBACK=handoff go test -race -count=3 -v -timeout 3m ./internal/a
 
 For a hosted run, select `handoff-routing` in the [ADB emulator research workflow](../../.github/workflows/adb-emulator-research.yml). The separate `handoff` option runs offline checks.
 
-The test starts a private managed server and tracks a synthetic TCP peer. After reconnect, the original session must reject selection once the tracker observes the loss.
+The test starts a private managed server and tracks a synthetic TCP peer. A test-only helper selects the tracked transport and writes a unique shell marker on the same socket. The original peer must receive the matching ADB `OPEN` packet.
+After reconnect, the test waits for the tracker to report the loss. The same helper must then reject a new marker with `ErrTransportLost`.
 The test checks for unexpected `OPEN` packets for 250 ms. If ADB assigns a different transport ID, the test reports a skip because it cannot reproduce stale routing through a reused ID.
 When ADB reuses the ID, the test deliberately bypasses `TransportSession` and selects the old ID on a fresh socket.
 It sends a unique marker and extracts the nonce from the second connection's ADB `OPEN` packet. The export records a coverage gap and omits guest execution evidence.
 
 In three local runs on Linux x86-64 (WSL2) with Platform-Tools 37.0.1 build `15733141`, the server reused ID `1` each time.
-The original session rejected selection and the peer received no `OPEN` during the observation window.
+The original peer received the control marker. The session rejected the next marker after observing the loss, and the replacement received no `OPEN` during the observation window.
 The fresh socket delivered the marker to the replacement. The checker returned `fail` in all three runs, so the detection test passed. A different run, a control nonce and a `WRTE` packet each produced `inconclusive` in the host tests.
 
-The peer executes no shell commands. This control does not verify Maestro, Android guest execution or dispatch through a tracked session. Keep diagnostics disabled.
+The [host tests](../../internal/adb/session_test.go) simulate transport loss or an explicit session close while selection is pending.
+A separate test reports transport loss after the client reads `OKAY` and before the final session check. It keeps the selected socket open and verifies that the client sends no marker.
+These tests do not cover loss between the final check and the write or during the write.
+
+The peer executes no shell commands. This control does not verify Maestro or Android guest execution. A reconnect can still occur before the tracker reports the loss, so the test cannot establish continuous transport identity. Keep diagnostics disabled.
 
 ### First-failure trial
 
