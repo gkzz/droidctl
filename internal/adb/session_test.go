@@ -217,13 +217,17 @@ func closeSessionConcurrently(t *testing.T, ctx context.Context, session *Transp
 }
 
 func TestTransportSessionInterruptsPendingCheck(t *testing.T) {
-	for _, mode := range []string{"transport loss", "close"} {
+	for _, mode := range []string{"transport loss", "close", "loss during marker selection"} {
 		t.Run(mode, func(t *testing.T) {
 			server, listener := newManagedTestServer(t)
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			session, tracker := startTestSession(t, ctx, server, listener)
-			probe, result := pendingTransportCheck(t, ctx, session, listener)
+			check := session.CheckTransport
+			if mode == "loss during marker selection" {
+				check = func(ctx context.Context) error { return session.sendHandoffMarker(ctx, "pending") }
+			}
+			probe, result := pendingTransportCheck(t, ctx, check, listener)
 			// Leave the probe unanswered so only session shutdown can interrupt it.
 			if mode == "close" {
 				closeSessionConcurrently(t, ctx, session, 1)
@@ -251,10 +255,10 @@ func TestTransportSessionInterruptsPendingCheck(t *testing.T) {
 	}
 }
 
-func pendingTransportCheck(t *testing.T, ctx context.Context, session *TransportSession, listener *net.UnixListener) (net.Conn, <-chan error) {
+func pendingTransportCheck(t *testing.T, ctx context.Context, check func(context.Context) error, listener *net.UnixListener) (net.Conn, <-chan error) {
 	t.Helper()
 	result := make(chan error, 1)
-	go func() { result <- session.CheckTransport(ctx) }()
+	go func() { result <- check(ctx) }()
 	probe, err := listener.Accept()
 	if err != nil {
 		t.Fatal(err)

@@ -1,10 +1,14 @@
 package adb
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json/v2"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -73,19 +77,24 @@ func TestHandoffRoutingLoopback(t *testing.T) {
 		t.Fatalf("tracker startup: %s", sessionFailureLabel(err))
 	}
 	t.Cleanup(session.Close)
-	if err := session.CheckTransport(ctx); err != nil {
-		t.Fatalf("original selection: %s", sessionFailureLabel(err))
+	control := rand.Text()
+	if err := session.sendHandoffMarker(ctx, control); err != nil {
+		t.Fatalf("original dispatch: %s", sessionFailureLabel(err))
 	}
+	expectPeerOpen(t, first, "original", "shell:echo droidctl-"+control)
 	if err := first.Close(); err != nil {
 		t.Fatal(err)
 	}
 	second := p.accept(t)
 	after := p.waitDevice(t, true)
 	waitForSessionLoss(t, ctx, session, ErrTransportLost)
+	if err := session.sendHandoffMarker(ctx, rand.Text()); !errors.Is(err, ErrTransportLost) {
+		t.Fatalf("dispatch after loss: %s", sessionFailureLabel(err))
+	}
 	if err := checkNoOpen(second); err != nil {
 		t.Fatal(err)
 	}
-	t.Log("Original session rejected selection after observed loss")
+	t.Log("Original session rejected dispatch after observed loss")
 
 	if after != id {
 		t.Skipf("cannot exercise stale routing: reconnect changed transport ID from %d to %d", id, after)
@@ -106,4 +115,27 @@ func TestHandoffRoutingLoopback(t *testing.T) {
 		t.Fatalf("expected stale routing violation, got %s", got)
 	}
 	t.Logf("Reused ID %d. Replacement OPEN detected as a routing violation without guest evidence.", id)
+}
+
+// Synthetic peers only. The observer verifies OPEN independently of the write.
+// Loss can still precede the tracker notification.
+func (s *TransportSession) sendHandoffMarker(ctx context.Context, nonce string) error {
+	if err := s.err(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	interrupt := context.AfterFunc(s.ctx, cancel)
+	defer interrupt()
+	selector := "host:transport-id:" + strconv.FormatUint(s.id, 10)
+	err := s.server.exchange(ctx, selector, func(conn net.Conn) error {
+		if err := errors.Join(s.err(), ctx.Err(), context.Cause(s.server.ctx)); err != nil {
+			return err
+		}
+		return writeADBRequest(conn, "shell:echo droidctl-"+nonce)
+	})
+	if err != nil {
+		s.stop(err)
+	}
+	return s.err()
 }
