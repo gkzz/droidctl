@@ -154,16 +154,7 @@ func TestStockAVDObservers(t *testing.T) {
 		}
 	}
 	if os.Getenv("DROIDCTL_STOCK_HASH_AS_ROOT") == "true" {
-		conn := selectResearchTransport(t, boot.id)
-		out, err := researchShell(conn, stockRootHashService)
-		_ = conn.Close()
-		digest := "unknown"
-		if err == nil {
-			digest = stockAdbdDigest(out, stockApexAdbd)
-			if out == "skipped" || out == "failed" {
-				t.Logf("guest root hash command: %s", out)
-			}
-		}
+		digest := readStockHash(t, boot.id, stockApexAdbd, stockRootHashService)
 		t.Logf("guest root check %s SHA-256=%s", stockApexAdbd, digest)
 	}
 	first := stockControl(t, func(service string) (string, error) {
@@ -359,23 +350,30 @@ fi`
 
 func readStockAdbdDigest(t *testing.T, id uint64, path string) string {
 	t.Helper()
-	conn, err := dialResearchTransport(t.Context(), id)
-	if err != nil {
-		return "unknown"
-	}
-	defer func() { _ = conn.Close() }()
-	out, err := researchShell(conn, `shell:file=`+path+`
+	return readStockHash(t, id, path, `shell:file=`+path+`
 if [ ! -f "$file" ]; then echo unavailable
 elif [ ! -r "$file" ]; then echo unreadable
 else toybox sha256sum "$file" 2>/dev/null || echo failed
 fi`)
+}
+
+func readStockHash(t *testing.T, id uint64, path, service string) string {
+	t.Helper()
+	conn, err := dialResearchTransport(t.Context(), id)
 	if err != nil {
+		t.Log("guest adbd hash check: transport unavailable")
+		return "unknown"
+	}
+	defer func() { _ = conn.Close() }()
+	out, err := researchShell(conn, service)
+	if err != nil {
+		t.Log("guest adbd hash check: shell exchange failed")
 		return "unknown"
 	}
 	digest := stockAdbdDigest(out, path)
 	if digest == "unknown" {
 		switch out {
-		case "unavailable", "unreadable", "failed":
+		case "unavailable", "unreadable", "failed", "skipped":
 			t.Logf("guest adbd hash check: %s", out)
 		default:
 			t.Log("unexpected guest adbd hash response")
@@ -425,5 +423,12 @@ func TestStockRootHashService(t *testing.T) {
 		if err != nil || strings.TrimSpace(string(out)) != tc.want {
 			t.Fatalf("build=%q kernel=%q boot=%q: expected %s, got %q (%v)", tc.build, tc.kernel, tc.boot, tc.want, out, err)
 		}
+	}
+}
+
+func TestStockHashTransportUnavailable(t *testing.T) {
+	t.Setenv("ADB_SERVER_SOCKET", "tcp:invalid")
+	if got := readStockHash(t, 1, stockApexAdbd, stockRootHashService); got != "unknown" {
+		t.Fatalf("got %q on transport failure", got)
 	}
 }
