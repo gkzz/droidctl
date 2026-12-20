@@ -146,6 +146,7 @@ func TestStockAVDObservers(t *testing.T) {
 		t.Logf("AVD %s port 5554 options %q; filtered logcat and LAN capture enabled", avd, transportBaselineOptions())
 		return startResearchProcess(t, cmd)
 	})
+	t.Logf("guest %s SHA-256=%s", stockAdbdPath, readStockAdbdDigest(t.Context(), boot.id))
 	first := stockControl(t, func(service string) (string, error) {
 		conn := selectResearchTransport(t, boot.id)
 		defer func() { _ = conn.Close() }()
@@ -306,4 +307,46 @@ toybox() { echo warning >&2; return ` + tc.lan + `; }
 			}
 		})
 	}
+}
+
+func TestStockAdbdDigest(t *testing.T) {
+	digest := strings.Repeat("01abcdef", 8)
+	for _, tc := range []struct{ name, output, want string }{
+		{"stdin", digest + "  -", digest},
+		{"unavailable", "", "unknown"},
+		{"short", digest[1:] + "  -", "unknown"},
+		{"invalid", "z" + digest[1:] + "  -", "unknown"},
+		{"extra output", digest + "  -\nprivate", "unknown"},
+		{"different input", digest + "  other", "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := stockAdbdDigest(tc.output); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+const stockAdbdPath = "/apex/com.android.adbd/bin/adbd"
+
+func readStockAdbdDigest(ctx context.Context, id uint64) string {
+	conn, err := dialResearchTransport(ctx, id)
+	if err != nil {
+		return "unknown"
+	}
+	defer func() { _ = conn.Close() }()
+	out, err := researchShell(conn, "shell:toybox sha256sum 2>/dev/null < "+stockAdbdPath+" || echo failed")
+	if err != nil {
+		return "unknown"
+	}
+	return stockAdbdDigest(out)
+}
+
+var stockDigestLine = regexp.MustCompile(`^([0-9a-f]{64})[ \t]+-$`)
+
+func stockAdbdDigest(output string) string {
+	if match := stockDigestLine.FindStringSubmatch(output); match != nil {
+		return match[1]
+	}
+	return "unknown"
 }

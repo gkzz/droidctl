@@ -649,7 +649,16 @@ The [probe](../../internal/adb/stock_observer_test.go) boots one Android 17 AVD 
 It sends one control through the dedicated TCP server, stops that server and sends another through the private managed server.
 These are separate discovery sessions. Never compare their transport IDs.
 
-Each request contains a unique token and constructs two more tokens from fragments in the guest.
+Before the first control, the probe asks Toybox to hash the contents of `/apex/com.android.adbd/bin/adbd` with SHA-256.
+It logs only the digest or `unknown` if the exchange fails or the response has an unexpected format.
+The runs below predate this check. The path and output format still need verification on the stock image.
+
+Compare the digest with a reference binary whose build records identify the source revision.
+A match identifies the file contents. It cannot establish which daemon handled either request.
+For a [maestro-playground trial](pixel-launcher-anr-feasibility.md), record the image and digest alongside the UI evidence.
+If transport loss makes the hierarchy unreliable, report [ANR detection](../specs/anr.md) as `indeterminate` and preserve the original Maestro result.
+
+Each control request contains a unique token and constructs two more tokens from fragments in the guest.
 One goes to the Android log. The other crosses the virtual LAN to a temporary listener on the [host loopback interface](https://developer.android.com/studio/run/emulator-networking-address).
 The guest must acknowledge the log command and the listener must receive the expected bytes.
 After the second control, the probe checks for both tagged messages immediately and every 100 ms for up to five seconds.
