@@ -139,12 +139,23 @@ func (s *TransportSession) sendMarkerVia(ctx context.Context, nonce string,
 	})
 	if err != nil {
 		s.stop(err)
-		// A tracker loss can win cancellation before the socket reports its error.
-		if !errors.Is(s.err(), err) {
-			return errors.Join(s.err(), err)
-		}
 	}
-	return s.err()
+	return markerDispatchError(s.err(), err)
+}
+
+// The tracker, write and exchange can report the same cause. Keep distinct
+// errors from each layer, including a socket error after tracker cancellation.
+func markerDispatchError(sessionErr, exchangeErr error) error {
+	if exchangeErr == nil || errors.Is(sessionErr, exchangeErr) {
+		return sessionErr
+	}
+	if group, ok := exchangeErr.(interface{ Unwrap() []error }); ok {
+		for _, cause := range group.Unwrap() {
+			sessionErr = markerDispatchError(sessionErr, cause)
+		}
+		return sessionErr
+	}
+	return errors.Join(sessionErr, exchangeErr)
 }
 
 func (s *TransportSession) writeSelectedMarker(ctx context.Context, conn net.Conn, nonce string) error {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"testing"
 )
 
@@ -63,7 +64,12 @@ func TestHandoffMarkerLossDuringWrite(t *testing.T) {
 			}
 			err := session.sendMarkerVia(t.Context(), "test", exchange)
 			if !errors.Is(err, ErrTransportLost) {
-				t.Errorf("write error = %v, want transport loss", err)
+				t.Fatalf("write error = %v, want transport loss", err)
+			}
+			for _, cause := range []error{ErrTransportLost, context.Canceled} {
+				if strings.Count(err.Error(), cause.Error()) > 1 {
+					t.Errorf("duplicate %v in %v", cause, err)
+				}
 			}
 			if errors.Is(err, io.ErrClosedPipe) != (tc.accepted < len(frame)) {
 				t.Errorf("write error = %v, accepted %d bytes", err, tc.accepted)
@@ -76,6 +82,46 @@ func TestHandoffMarkerLossDuringWrite(t *testing.T) {
 			}
 			if selections != 1 || socket.writes != 1 {
 				t.Errorf("selections = %d, writes = %d, want one of each", selections, socket.writes)
+			}
+		})
+	}
+}
+
+// Exercise the final check without the exchange or session wrapper, which
+// also check for cancellation and could mask a missing check here.
+func TestWriteSelectedMarkerAfterWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want error
+	}{
+		{"caller canceled", context.Canceled},
+		{"server stopped", ErrManagedServerLost},
+		{"transport lost", ErrTransportLost},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			serverCtx, stopServer := context.WithCancelCause(t.Context())
+			defer stopServer(nil)
+			sessionCtx, stopSession := context.WithCancelCause(t.Context())
+			defer stopSession(nil)
+			session := &TransportSession{ctx: sessionCtx, server: &ManagedServer{ctx: serverCtx}}
+			frame := adbTestFrame("", "shell:echo droidctl-test")
+			socket := &markerWriteSocket{accepted: len(frame)}
+			switch tc.want {
+			case context.Canceled:
+				socket.reportLoss = cancel
+			case ErrManagedServerLost:
+				socket.reportLoss = func() { stopServer(ErrManagedServerLost) }
+			case ErrTransportLost:
+				socket.reportLoss = func() { stopSession(ErrTransportLost) }
+			}
+			err := session.writeSelectedMarker(ctx, socket, "test")
+			if socket.writes != 1 || socket.prefix != frame {
+				t.Fatalf("writes = %d, accepted %q, want one complete frame", socket.writes, socket.prefix)
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("after successful write: %v, want %v", err, tc.want)
 			}
 		})
 	}
