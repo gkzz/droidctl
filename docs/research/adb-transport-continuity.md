@@ -721,16 +721,25 @@ It checks `/system/apex` and `/apex` for `com.android.adbd.apex` or `com.android
 For compressed packages it first extracts `original_apex`. It reads `/bin/adbd` from the ext4 file system in `apex_payload.img`.
 The script compares each extracted package and binary with the byte count in its ext4 inode.
 If a count is missing or differs, the script stops before printing the digest or Build ID.
+The script checks the ELF header and notes before reporting either identifier.
+A nonzero exit or any diagnostic on standard error from either `readelf` invocation stops the inspection.
 The script prints the package path, SHA-256 and ELF Build ID. A missing or ambiguous Build ID yields `unknown`.
 The script reports the file system type for each image or `unknown` when identification fails.
 Only ext4 proceeds to extraction. An unsupported layout or extraction error fails the job and names the failed stage.
 The script deletes temporary files on exit. The workflow uploads no binary artifacts.
 
-The [host tests](../../tests/sdk-adbd-identity.sh) recovered the expected digest and Build ID from synthetic ext4 images with both package formats.
+The [host tests](../../tests/sdk-adbd-identity.sh) recovered the expected digest and Build ID from raw and Android sparse images.
+They covered both package formats under both directories. A sparse header without its chunks failed at `sparse-conversion`.
 They distinguished ext2 from empty input and rejected an ext4 image without a matching package.
 The tests also confirmed that truncated package and binary reads fail at `apex-extraction` and `bin/adbd`, respectively.
-The size check cannot detect corruption that preserves the file length.
-The Android 17 SDK layout and sparse conversion remain unverified.
+A valid file system containing a truncated ELF failed at `elf-header`. A simulated diagnostic with a successful exit failed at `elf-notes`.
+Neither case printed an identifier. These checks cannot detect every change to the binary.
+
+[Run 50641710796](https://github.com/gkzz/droidctl/actions/runs/50641710796/job/156263160585) tested [`a61c07e`](https://github.com/gkzz/droidctl/commit/a61c07ed0fde519259846ffb17ec501aaca5860a) on Ubuntu 24.04.
+The synthetic tests passed. The runner installed revision 7 of `system-images;android-37.0;google_apis_ps16k;x86_64`, matching the guest trial.
+The probe did not recognize the Android sparse header. It reported `system filesystem=unknown` and failed at `system-filesystem`.
+The job stopped before searching for APEX packages and reported neither a SHA-256 digest nor a Build ID.
+The image layout and the location of `adbd` remain unknown.
 A digest identifies packaged bytes. It cannot establish which daemon served a request or prove transport continuity.
 
 ##### Where the guest loses the transport argument
