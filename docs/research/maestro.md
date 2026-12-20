@@ -240,6 +240,14 @@ The playground again detected a System UI ANR and passed on retry.
 Replaying the [first attempt](https://github.com/gkzz/maestro-playground/actions/runs/50501915272/artifacts/17314969819) through the failed-step checker identified a System UI candidate at `step-005`.
 The Pixel Launcher signature did not match.
 
+In the [Japanese Android 17 job](https://github.com/gkzz/maestro-playground/actions/runs/50635745642/job/156244472406), the droidctl device check passed before Maestro started.
+The [first attempt](https://github.com/gkzz/maestro-playground/actions/runs/50635745642/artifacts/17369709711) had four completed commands and one failed command at sequence number 4.
+The [sanitized panel](../../internal/adb/testdata/anr/system-ui/wikipedia-ja.json) retains the Japanese System UI title and both controls from `step-005`.
+The [offline test](../../internal/adb/anr_flow_test.go) matches System UI and excludes Pixel Launcher. It does not establish why the command failed.
+
+The playground reported two XML syntax errors while checking dismissal, then reported success on the third check and retried once.
+The job passed. The device check tested ADB availability before the flow. It did not detect or dismiss the dialog.
+
 To study the first attempt in droidctl, use the [comparison settings](#comparison-settings) with `-f flow=wikipedia` on a revision containing this option.
 Keep `research_backend=go` and `boot_only=false`. The workflow downloads `wikipedia.apk` from the [pinned playground manifest](https://github.com/gkzz/maestro-playground/blob/8ec7a86df33604d76b356e55182bd778aa93ff1b/e2e/manifest.txt).
 Record the APK SHA-256 because the download URL can serve different bytes.

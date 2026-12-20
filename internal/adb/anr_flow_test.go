@@ -155,7 +155,8 @@ func (s *dialogSignature) observe(id, text string) {
 }
 
 func (s dialogSignature) marker(app string) string {
-	matched := s.title == app+" isn't responding"
+	matched := s.title == app+" isn't responding" ||
+		(app == "System UI" && s.title == "「システム UI」は応答していません")
 	if s.nodes == 0 || s.titles > 1 || s.closeButtons > 1 || s.waitButtons > 1 {
 		return "unknown"
 	}
@@ -235,8 +236,35 @@ func TestANRFailedStepSummary(t *testing.T) {
 	}
 }
 
-// The Wikipedia failure in playground run 50501915272 followed four completed commands.
+func TestJapaneseSystemUISignature(t *testing.T) {
+	for _, tc := range []struct{ name, title, waitID, want string }{
+		{"missing wait", "「システム UI」は応答していません", "other", "unknown"},
+		{"other app", "「別のアプリ」は応答していません", "android:id/aerr_wait", "no_match"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := dialogSignature{nodes: 3}
+			s.observe("android:id/alertTitle", tc.title)
+			s.observe("android:id/aerr_close", "アプリを閉じる")
+			s.observe(tc.waitID, "待機")
+			if got := s.marker("System UI"); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Both Wikipedia captures failed after four completed commands.
 func TestWikipediaFailedStep(t *testing.T) {
+	for _, tc := range []struct{ locale, panel string }{
+		{"en", "pr85.json"},
+		{"ja", "wikipedia-ja.json"},
+	} {
+		t.Run(tc.locale, func(t *testing.T) { checkWikipediaFailedStep(t, tc.panel) })
+	}
+}
+
+func checkWikipediaFailedStep(t *testing.T, panelFile string) {
+	t.Helper()
 	dir := t.TempDir()
 	root := filepath.Join(dir, "maestro-artifacts", "android")
 	if err := os.MkdirAll(filepath.Join(root, "screen-hierarchy"), 0700); err != nil {
@@ -252,8 +280,8 @@ func TestWikipediaFailedStep(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "commands.json"), []byte(commands), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for step, app := range map[string]string{"step-004": "pixel-launcher", "step-005": "system-ui"} {
-		panel, err := os.ReadFile(filepath.Join("testdata", "anr", app, "pr85.json"))
+	for step, fixture := range map[string]string{"step-004": "pixel-launcher/pr85.json", "step-005": "system-ui/" + panelFile} {
+		panel, err := os.ReadFile(filepath.Join("testdata", "anr", fixture))
 		if err != nil {
 			t.Fatal(err)
 		}

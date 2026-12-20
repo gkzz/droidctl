@@ -1,0 +1,57 @@
+{
+  "attributes": {
+    "resource-id": "android:id/parentPanel"
+  },
+  "children": [
+    {
+      "attributes": {
+        "resource-id": "android:id/topPanel"
+      },
+      "children": [
+        {
+          "attributes": {
+            "resource-id": "android:id/title_template"
+          },
+          "children": [
+            {
+              "attributes": {
+                "resource-id": "android:id/alertTitle",
+                "text": "「システム UI」は応答していません"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "attributes": {
+        "resource-id": "android:id/customPanel"
+      },
+      "children": [
+        {
+          "attributes": {
+            "resource-id": "android:id/custom"
+          },
+          "children": [
+            {
+              "children": [
+                {
+                  "attributes": {
+                    "resource-id": "android:id/aerr_close",
+                    "text": "アプリを閉じる"
+                  }
+                },
+                {
+                  "attributes": {
+                    "resource-id": "android:id/aerr_wait",
+                    "text": "待機"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
