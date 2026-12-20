@@ -284,7 +284,10 @@ The fresh socket delivered the marker to the replacement. The checker returned `
 
 The [host tests](../../internal/adb/session_test.go) simulate transport loss or an explicit session close while selection is pending.
 A separate test reports transport loss after the client reads `OKAY` and before the final session check. It keeps the selected socket open and verifies that the client sends no marker.
-These tests do not cover loss between the final check and the write or during the write.
+
+The [write tests](../../internal/adb/handoff_write_test.go) simulate tracker loss inside `Write` after the socket accepts zero bytes, the four-byte length prefix or the entire frame.
+The caller receives the transport loss and any socket write error. A second marker triggers neither transport selection nor another write.
+A complete local write does not prove delivery. The final check and the write remain separate operations, and cancellation cannot recall bytes that the socket has accepted.
 
 The peer executes no shell commands. This control does not verify Maestro or Android guest execution. A reconnect can still occur before the tracker reports the loss, so the test cannot establish continuous transport identity. Keep diagnostics disabled.
 

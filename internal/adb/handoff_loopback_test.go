@@ -120,6 +120,12 @@ func TestHandoffRoutingLoopback(t *testing.T) {
 // Synthetic peers only. The observer verifies OPEN independently of the write.
 // Loss can still precede the tracker notification.
 func (s *TransportSession) sendHandoffMarker(ctx context.Context, nonce string) error {
+	return s.sendMarkerVia(ctx, nonce, s.server.exchange)
+}
+
+func (s *TransportSession) sendMarkerVia(ctx context.Context, nonce string,
+	exchange func(context.Context, string, func(net.Conn) error) error,
+) error {
 	if err := s.err(); err != nil {
 		return err
 	}
@@ -128,11 +134,15 @@ func (s *TransportSession) sendHandoffMarker(ctx context.Context, nonce string) 
 	interrupt := context.AfterFunc(s.ctx, cancel)
 	defer interrupt()
 	selector := "host:transport-id:" + strconv.FormatUint(s.id, 10)
-	err := s.server.exchange(ctx, selector, func(conn net.Conn) error {
+	err := exchange(ctx, selector, func(conn net.Conn) error {
 		return s.writeSelectedMarker(ctx, conn, nonce)
 	})
 	if err != nil {
 		s.stop(err)
+		// A tracker loss can win cancellation before the socket reports its error.
+		if !errors.Is(s.err(), err) {
+			return errors.Join(s.err(), err)
+		}
 	}
 	return s.err()
 }
@@ -141,5 +151,6 @@ func (s *TransportSession) writeSelectedMarker(ctx context.Context, conn net.Con
 	if err := errors.Join(s.err(), ctx.Err(), context.Cause(s.server.ctx)); err != nil {
 		return err
 	}
-	return writeADBRequest(conn, "shell:echo droidctl-"+nonce)
+	err := writeADBRequest(conn, "shell:echo droidctl-"+nonce)
+	return errors.Join(err, s.err(), ctx.Err(), context.Cause(s.server.ctx))
 }
