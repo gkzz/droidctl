@@ -621,7 +621,7 @@ Limit the result to the instrumented build and the observed interval.
 
 ##### Assess a stock emulator before changing the image
 
-The following assessment uses the Android documentation. We have not verified these observation methods on a running AVD.
+The table summarizes the Android documentation. The [stock AVD probe](#stock-avd-visibility-probe) below tests marker visibility on a running emulator.
 
 | Candidate | Documented scope | Evidence still needed |
 | --- | --- | --- |
@@ -669,6 +669,35 @@ The final capture contained both LAN tokens and neither ADB request token. The o
 
 The run used the SDK default hardware profile with `system-images;android-37.0;google_apis_ps16k;x86_64` and build `CE2A.260420.051.A3`.
 The guest reported `ro.product.locale=en-US` and an empty `persist.sys.locale`.
+
+[Run 50618874704](https://github.com/gkzz/droidctl/actions/runs/50618874704) repeated the probe at `c0c8811` with the same image, build, profile and locale settings.
+Both messages matched the exact tag on the first check and after shutdown. The LAN and request token results were unchanged.
+Neither run exercised the final read at timeout. The two servers cannot establish continuity across a reconnect on one managed server.
+
+##### Where the guest loses the transport argument
+
+These findings cover the Apache 2.0 sources at the [AOSP revision above](#source-findings). We have not matched that revision to the guest binary.
+
+1. The [ADB packet handler](https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/adb.cpp#363) receives the service destination and transport together for an `OPEN`.
+2. The [local socket factory](https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/sockets.cpp#403) and [service dispatcher](https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/services.cpp#77) pass the transport to the [daemon shell branch](https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/daemon/services.cpp#320).
+3. [ShellService](https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/daemon/services.cpp#85) receives the transport but passes only the command, terminal type, subprocess type and protocol to `StartSubprocess`.
+4. The [child process](https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/daemon/shell_service.cpp#391) attempts to execute the shell with the command. This call alone cannot establish that the marker started.
+
+The current [control command](../../internal/adb/stock_observer_test.go) assigns the request token to a shell variable.
+It builds different tokens for Logcat and the LAN listener. Neither output carries an independently observed connection identity.
+
+##### Proposed attribution trial
+
+Use a disposable test build. Keep the [two observation streams](maestro.md#offline-handoff-checks) separate.
+
+1. At the emulator endpoint, assign a fresh connection label on each accept. Record each decoded marker `OPEN` with its nonce and the receiving connection.
+2. In the guest, check whether each new host connection has a distinct guest channel lifetime. Stop if channels are shared or the mapping is ambiguous.
+3. Bind the guest channel generation to the child before launch. Have a dedicated test marker emit the nonce and generation at entry through a separate test channel.
+4. Calibrate both observers with known connections to the same boot. Repeat after reconnect on the same managed server, including reuse of the serial and port.
+
+Verify each mapping against the test harness independently. Never infer a connection from a nonce, the other observer's records or a reused transport ID.
+If the marker fails to start, keep the routing event. Missing execution evidence leaves the result inconclusive unless a routing violation already establishes failure.
+Do not enable diagnostics or retry a request on this evidence.
 
 ### Conditions for enabling a session
 
