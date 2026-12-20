@@ -650,8 +650,8 @@ It sends one control through the dedicated TCP server, stops that server and sen
 These are separate discovery sessions. Never compare their transport IDs.
 
 Before the first control, the probe asks Toybox to hash the contents of `/apex/com.android.adbd/bin/adbd` with SHA-256.
-It logs only the digest or `unknown` if the exchange fails or the response has an unexpected format.
-The runs below predate this check. The path and output format still need verification on the stock image.
+The probe checks the filename in the response and reports the digest or `unknown`. It logs fixed failure labels without exposing raw shell output.
+The path and output format still need verification on the stock image.
 
 Compare the digest with a reference binary whose build records identify the source revision.
 A match identifies the file contents. It cannot establish which daemon handled either request.
@@ -682,6 +682,13 @@ The guest reported `ro.product.locale=en-US` and an empty `persist.sys.locale`.
 [Run 50618874704](https://github.com/gkzz/droidctl/actions/runs/50618874704) repeated the probe at `c0c8811` with the same image, build, profile and locale settings.
 Both messages matched the exact tag on the first check and after shutdown. The LAN and request token results were unchanged.
 Neither run exercised the final read at timeout. The two servers cannot establish continuity across a reconnect on one managed server.
+
+[Run 50631158332](https://github.com/gkzz/droidctl/actions/runs/50631158332) repeated the probe at commit [`8fc6e82`](https://github.com/gkzz/droidctl/commit/8fc6e82ed1e9806ca511c6eb83c190409e8d88e4).
+It used `system-images;android-37.0;google_apis_ps16k;x86_64`, the SDK default hardware profile, Android build `CE2A.260420.051.A3` and locale `en-US`.
+The probe redirected the file to standard input and reported `unknown`. This run did not identify why the digest was unavailable.
+Both tagged Logcat messages and both LAN tokens were visible. Neither ADB request token appeared in the capture.
+Both messages appeared on the first check. The probe did not exercise the timeout read.
+The two controls used separate discovery sessions. These observations do not attribute a guest process to a connection or prove transport continuity.
 
 ##### Where the guest loses the transport argument
 

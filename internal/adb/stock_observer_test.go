@@ -146,7 +146,7 @@ func TestStockAVDObservers(t *testing.T) {
 		t.Logf("AVD %s port 5554 options %q; filtered logcat and LAN capture enabled", avd, transportBaselineOptions())
 		return startResearchProcess(t, cmd)
 	})
-	t.Logf("guest %s SHA-256=%s", stockAdbdPath, readStockAdbdDigest(t.Context(), boot.id))
+	t.Logf("guest %s SHA-256=%s", stockAdbdPath, readStockAdbdDigest(t, boot.id))
 	first := stockControl(t, func(service string) (string, error) {
 		conn := selectResearchTransport(t, boot.id)
 		defer func() { _ = conn.Close() }()
@@ -312,11 +312,15 @@ toybox() { echo warning >&2; return ` + tc.lan + `; }
 func TestStockAdbdDigest(t *testing.T) {
 	digest := strings.Repeat("01abcdef", 8)
 	for _, tc := range []struct{ name, output, want string }{
-		{"stdin", digest + "  -", digest},
+		{"named file", digest + "  " + stockAdbdPath, digest},
+		{"tab", digest + "\t" + stockAdbdPath, digest},
+		{"long", digest + "a  " + stockAdbdPath, "unknown"},
+		{"uppercase", strings.ToUpper(digest) + "  " + stockAdbdPath, "unknown"},
+		{"missing filename", digest, "unknown"},
 		{"unavailable", "", "unknown"},
-		{"short", digest[1:] + "  -", "unknown"},
-		{"invalid", "z" + digest[1:] + "  -", "unknown"},
-		{"extra output", digest + "  -\nprivate", "unknown"},
+		{"short", digest[1:] + "  " + stockAdbdPath, "unknown"},
+		{"invalid", "z" + digest[1:] + "  " + stockAdbdPath, "unknown"},
+		{"extra output", digest + "  " + stockAdbdPath + "\nprivate", "unknown"},
 		{"different input", digest + "  other", "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -329,20 +333,34 @@ func TestStockAdbdDigest(t *testing.T) {
 
 const stockAdbdPath = "/apex/com.android.adbd/bin/adbd"
 
-func readStockAdbdDigest(ctx context.Context, id uint64) string {
-	conn, err := dialResearchTransport(ctx, id)
+func readStockAdbdDigest(t *testing.T, id uint64) string {
+	t.Helper()
+	conn, err := dialResearchTransport(t.Context(), id)
 	if err != nil {
 		return "unknown"
 	}
 	defer func() { _ = conn.Close() }()
-	out, err := researchShell(conn, "shell:toybox sha256sum 2>/dev/null < "+stockAdbdPath+" || echo failed")
+	out, err := researchShell(conn, `shell:file=`+stockAdbdPath+`
+if [ ! -f "$file" ]; then echo unavailable
+elif [ ! -r "$file" ]; then echo unreadable
+else toybox sha256sum "$file" 2>/dev/null || echo failed
+fi`)
 	if err != nil {
 		return "unknown"
 	}
-	return stockAdbdDigest(out)
+	digest := stockAdbdDigest(out)
+	if digest == "unknown" {
+		switch out {
+		case "unavailable", "unreadable", "failed":
+			t.Logf("guest adbd hash check: %s", out)
+		default:
+			t.Log("unexpected guest adbd hash response")
+		}
+	}
+	return digest
 }
 
-var stockDigestLine = regexp.MustCompile(`^([0-9a-f]{64})[ \t]+-$`)
+var stockDigestLine = regexp.MustCompile(`^([0-9a-f]{64})[ \t]+` + regexp.QuoteMeta(stockAdbdPath) + `$`)
 
 func stockAdbdDigest(output string) string {
 	if match := stockDigestLine.FindStringSubmatch(output); match != nil {
