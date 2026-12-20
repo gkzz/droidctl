@@ -59,7 +59,8 @@ An operation already in progress needs separate evidence. In the [socket experim
 | The control kept the socket open and the server received the full marker | The request reached the server. Device routing and execution remain unknown. |
 
 The error alone cannot distinguish these outcomes.
-On transport loss, droidctl must stop sending requests. It must not retry the request or select a replacement transport.
+Once the tracker observes transport loss, droidctl must reject new requests on that session and must not select a replacement transport.
+An in-flight request may still reach the server. If delivery is uncertain, droidctl must not resend the request.
 The marker helpers exist only in tests. Keep device services disabled until discovery and dispatch can bind to the same transport.
 
 ## Proposed CI handoff
