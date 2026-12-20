@@ -187,7 +187,7 @@ This trial alone cannot establish the dispatch guarantee in #15.
 #### Offline handoff checks
 
 The [research test](../../internal/adb/handoff_research_test.go) evaluates one private JSON export at a time.
-It does not start Maestro, send ADB requests or collect observations. The repository has no live exporter for the two independent channels yet.
+It does not start Maestro, send ADB requests or collect observations. The exporter reads completed observation files. The emulator and guest still need independent instrumentation.
 The [uninterrupted](../../internal/adb/testdata/handoff-steady.json) and [replacement](../../internal/adb/testdata/handoff-replacement.json) examples contain synthetic data.
 
 From the repository root, run the host checks or replay an example with Go.
@@ -217,6 +217,35 @@ Use a trusted exporter with these inputs.
 A wrong destination, repeated probe or stale dispatch fails the identity check even if a control failed.
 Missing or out-of-order host events and blank identifiers or nonces leave the result inconclusive unless the evidence shows a violation. Both outcomes fail the Go test. A nonzero Maestro exit also fails the test independently of identity.
 The checker trusts the exporter's attribution and coverage claims. Keep collection disabled after a synthetic pass.
+
+#### Export independent handoff records
+
+The [test exporter](../../internal/adb/handoff_exporter_test.go) combines three private files from one run. Only synthetic records have been tested.
+Keep the directory outside the repository and artifact upload paths. Finish writing all files before exporting.
+
+- Write `host.json` using the example fields above, excluding `Routing` and `Execution`. Record the first Maestro exit immediately.
+- Write emulator ADB `OPEN` observations to `routing.jsonl` and guest execution starts to `execution.jsonl`.
+  Each observer must independently identify the process, boot and connection. Never derive one stream from the other.
+- Start each stream with `begin` before the opening control. Number every record consecutively from 1.
+  Write one `event` per observation, including duplicates. Record any loss of coverage with `gap`. Finish with `end` after the closing control.
+
+These synthetic lines show the beginning of the routing stream. Use `execution` as the channel for the guest stream.
+
+```jsonl
+{"Channel":"routing","Run":"run1","Sequence":1,"Kind":"begin"}
+{"Channel":"routing","Run":"run1","Sequence":2,"Kind":"event","Nonce":"c1","Target":{"Process":"p1","Boot":"b1","Connection":"managed1"}}
+```
+
+Set `DROIDCTL_HANDOFF_DIR` to the absolute path of the private directory. From the repository root, export and check the evidence.
+
+```sh
+DROIDCTL_HANDOFF_DIR="${DROIDCTL_HANDOFF_DIR:?}" go test -count=1 ./internal/adb -run '^TestExportMaestroHandoff$' &&
+  DROIDCTL_HANDOFF_EVIDENCE="$DROIDCTL_HANDOFF_DIR/evidence.json" go test -count=1 -v ./internal/adb -run '^TestMaestroHandoff$'
+```
+
+The exporter creates `evidence.json` with owner-only access and refuses to overwrite it.
+A successful export only confirms file creation. Missing streams, malformed records, gaps and mismatched run or channel labels invalidate coverage.
+The checker still evaluates attributable events for violations. Keep diagnostics disabled.
 
 ### First-failure trial
 

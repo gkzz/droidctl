@@ -15,7 +15,7 @@ type handoffTrace struct {
 	Complete bool
 	Events   []handoffEvent
 }
-type handoffEvidence struct {
+type handoffHost struct {
 	Run, Revision                       string
 	Original                            handoffTarget
 	MaestroConnection                   string
@@ -24,7 +24,10 @@ type handoffEvidence struct {
 	Exit                                *int
 	Timeline                            []string
 	Before, Flow, Probe, After, Outcome string
-	Routing, Execution                  handoffTrace
+}
+type handoffEvidence struct {
+	handoffHost
+	Routing, Execution handoffTrace
 }
 
 func handoffIDPresent(s string) bool { return strings.TrimSpace(s) != "" }
