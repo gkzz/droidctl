@@ -122,6 +122,7 @@ func TestHandoffEvidence(t *testing.T) {
 // Keep both controls intact. A matching nonce in one stream cannot fill
 // in the other observer's missing probe or connection identity.
 func TestHandoffProbeAttribution(t *testing.T) {
+	const probeIndex = 2 // Before, Flow, Probe, After in the steady fixture.
 	for _, channel := range []string{"routing", "execution"} {
 		for _, tc := range []struct {
 			name   string
@@ -129,18 +130,26 @@ func TestHandoffProbeAttribution(t *testing.T) {
 			want   string
 		}{
 			{"missing probe", func(trace, _ *handoffTrace) {
-				trace.Events = slices.Delete(trace.Events, 2, 3)
+				trace.Events = slices.Delete(trace.Events, probeIndex, probeIndex+1)
 			}, "inconclusive"},
 			{"nonce without connection", func(trace, _ *handoffTrace) {
-				trace.Events[2].Target.Connection = ""
+				trace.Events[probeIndex].Target.Connection = ""
 			}, "inconclusive"},
-			{"wrong connection in other stream", func(trace, other *handoffTrace) {
-				trace.Events[2].Target.Connection = ""
-				other.Events[2].Target.Connection = "unexpected"
+			{"missing probe with wrong connection in other stream", func(trace, other *handoffTrace) {
+				trace.Events = slices.Delete(trace.Events, probeIndex, probeIndex+1)
+				other.Events[probeIndex].Target.Connection = "unexpected"
+			}, "fail"},
+			{"missing connection with wrong connection in other stream", func(trace, other *handoffTrace) {
+				trace.Events[probeIndex].Target.Connection = ""
+				other.Events[probeIndex].Target.Connection = "unexpected"
 			}, "fail"},
 		} {
 			t.Run(channel+"/"+tc.name, func(t *testing.T) {
 				e := readHandoff(t, "testdata/handoff-steady.json")
+				if len(e.Routing.Events) <= probeIndex || len(e.Execution.Events) <= probeIndex ||
+					e.Routing.Events[probeIndex].Nonce != e.Probe || e.Execution.Events[probeIndex].Nonce != e.Probe {
+					t.Fatalf("expected probe at event index %d in both steady traces", probeIndex)
+				}
 				incomplete, other := &e.Routing, &e.Execution
 				if channel == "execution" {
 					incomplete, other = other, incomplete
