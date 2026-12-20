@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Inspect only a trusted SDK system.img or a local test fixture.
+set -euo pipefail
+export LC_ALL=C
+umask 077
+stage=setup
+work=$(mktemp -d)
+trap 'status=$?; if (( status != 0 )); then echo "SDK inspection failed at $stage" >&2; fi; rm -rf -- "$work"' EXIT
+image=$(realpath -- "$1")
+cd "$work"
+
+stage=system-format
+if [[ $(od -An -N4 -tx1 "$image" | tr -d ' ') == 3aff26ed ]]; then
+    echo 'system.img format=Android sparse'
+    stage=sparse-conversion
+    simg2img "$image" system.raw
+    image=$PWD/system.raw
+fi
+
+check_filesystem() {
+    local format
+    if ! format=$(blkid -p -s TYPE -o value "$1") || [[ ! $format =~ ^[a-zA-Z0-9._+-]{1,64}$ ]]; then
+        format=unknown
+    fi
+    printf '%s filesystem=%s\n' "$2" "$format"
+    [[ $format == ext4 ]]
+}
+
+# debugfs can exit successfully even if it could not find the requested inode.
+dump_file() {
+    rm -f -- "$3"
+    debugfs -R "dump $2 $3" "$1" >/dev/null 2>&1 && [[ -s $3 ]]
+}
+
+stage=system-filesystem
+check_filesystem "$image" system
+stage=apex-location
+for dir in /system/apex /apex; do
+    for suffix in apex capex; do
+        path="$dir/com.android.adbd.$suffix"
+        if dump_file "$image" "$path" package.zip; then
+            echo "package=$path"
+            break 2
+        fi
+    done
+done
+[[ -s package.zip ]]
+if [[ $suffix == capex ]]; then
+    stage=original_apex
+    unzip -p package.zip original_apex > module.apex
+else
+    mv package.zip module.apex
+fi
+stage=apex_payload.img
+unzip -p module.apex apex_payload.img > payload.img
+stage=payload-filesystem
+check_filesystem payload.img payload
+stage=bin/adbd
+dump_file payload.img /bin/adbd adbd
+stage=elf-header
+readelf -h adbd >/dev/null
+stage=sha256
+digest=$(sha256sum adbd)
+echo "SHA-256=${digest%% *}"
+stage=elf-notes
+build=$(readelf -n adbd | sed -nE 's/^[[:space:]]*Build ID: ([0-9a-f]+)$/\1/p')
+if [[ $build =~ ^[0-9a-f]+$ ]]; then
+    echo "ELF Build ID=$build"
+else
+    echo "ELF Build ID=unknown"
+fi
