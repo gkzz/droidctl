@@ -642,6 +642,34 @@ Run them without a device from the repository root.
 go test -race -count=1 ./internal/adb -run '^TestHandoffProbeAttribution$'
 ```
 
+##### Stock AVD visibility probe
+
+Run `stock-observers` in the [manual workflow](../../.github/workflows/adb-emulator-research.yml) on a disposable runner.
+The [probe](../../internal/adb/stock_observer_test.go) boots one Android 17 AVD with filtered [Logcat output and virtual LAN capture](https://developer.android.com/studio/run/emulator-commandline).
+It sends one control through the dedicated TCP server, stops that server and sends another through the private managed server.
+These are separate discovery sessions. Never compare their transport IDs.
+
+Each request contains a unique token and constructs two more tokens from fragments in the guest.
+One goes to the Android log. The other crosses the virtual LAN to a temporary listener on the [host loopback interface](https://developer.android.com/studio/run/emulator-networking-address).
+The guest must acknowledge the log command and the listener must receive the expected bytes.
+After the second control, the probe checks for both tagged messages immediately and every 100 ms for up to five seconds.
+It reports the initial and final presence flags in control order and the elapsed time. The probe never resends a marker.
+If either message remains missing, the probe still stops the emulator and checks the final output.
+Compare all three observations to identify messages that appeared during the wait or only in the final output.
+The probe also checks the final capture for the LAN and request tokens.
+Keep raw files in the test's temporary directory and outside artifact uploads.
+
+A successful test means the controls ran. It does not certify either observer.
+A missing LAN token leaves the capture uncalibrated. Even a matching request token would require packet decoding and connection attribution.
+A tagged log message alone cannot identify the connection or establish execution start. Keep the handoff verdict inconclusive.
+
+In [run 50605676549](https://github.com/gkzz/droidctl/actions/runs/50605676549), both tagged messages appeared in the first check and remained visible after shutdown.
+The probe needed no polling interval, so this run did not exercise delayed delivery.
+The final capture contained both LAN tokens and neither ADB request token. The originating connection remains unknown.
+
+The run used the SDK default hardware profile with `system-images;android-37.0;google_apis_ps16k;x86_64` and build `CE2A.260420.051.A3`.
+The guest reported `ro.product.locale=en-US` and an empty `persist.sys.locale`.
+
 ### Conditions for enabling a session
 
 Require a server guarantee that ties the discovered connection to service dispatch.
