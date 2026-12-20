@@ -35,14 +35,14 @@ make_payload() {
   mkdir -p "$payload_root/bin"
   cp "$binary" "$payload_root/bin/adbd"
   truncate -s 16M "$payload_root/../apex_payload.img"
-  mke2fs -q -t ext4 -F -d "$payload_root" "$payload_root/../apex_payload.img"
+  mke2fs -q -t ext4 -b 1024 -F -d "$payload_root" "$payload_root/../apex_payload.img"
 }
 
 make_system_image() {
   local source_root=$1
   local output=$2
   truncate -s 64M "$output"
-  mke2fs -q -t ext4 -F -d "$source_root" "$output"
+  mke2fs -q -t ext4 -b 1024 -F -d "$source_root" "$output"
 }
 
 expect_identity() {
@@ -89,6 +89,37 @@ for location in apex capex; do
   make_system_image "$system_root" "$image"
   expect_identity "$image"
 done
+
+# Both fixtures use 1 KiB blocks. Keep the first block of the target file.
+truncate_inside_file() {
+  local block
+  block=$(debugfs -R "bmap $2 1" "$1" 2>/dev/null)
+  [[ $block =~ ^[1-9][0-9]*$ ]]
+  truncate -s "$((block * 1024))" "$1"
+}
+
+expect_incomplete_extraction() {
+  local output="$work_dir/broken.out"
+  if bash "$identity_script" "$1" >"$output" 2>&1 ||
+     grep -Eq '^(SHA-256|ELF Build ID)=' "$output" ||
+     ! grep -Fxq "SDK inspection failed at $2" "$output"; then
+    printf 'expected failure at %s before reporting identity\n' "$2" >&2
+    cat "$output" >&2
+    return 1
+  fi
+}
+
+fixture="$work_dir/apex"
+truncate_inside_file "$fixture/system.img" /system/apex/com.android.adbd.apex
+expect_incomplete_extraction "$fixture/system.img" apex-extraction
+
+# Repackage the truncated payload so the enclosing ZIP is valid.
+truncate_inside_file "$fixture/apex_payload.img" /bin/adbd
+broken="$work_dir/broken"
+mkdir -p "$broken/system/apex"
+(cd "$fixture" && zip -q "$broken/system/apex/com.android.adbd.apex" apex_payload.img)
+make_system_image "$broken" "$work_dir/broken.img"
+expect_incomplete_extraction "$work_dir/broken.img" bin/adbd
 
 unsupported="$work_dir/unsupported.img"
 truncate -s 8M "$unsupported"

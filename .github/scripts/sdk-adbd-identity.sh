@@ -26,10 +26,17 @@ check_filesystem() {
     [[ $format == ext4 ]]
 }
 
-# debugfs can exit successfully even if it could not find the requested inode.
+# debugfs can return success on a missing inode or a short read.
+inode_size() {
+    debugfs -R "stat $2" "$1" 2>/dev/null |
+        awk '/^User:/ { for (i = 1; i < NF; i++) if ($i == "Size:") print $(i+1) }'
+}
+
 dump_file() {
-    rm -f -- "$3"
-    debugfs -R "dump $2 $3" "$1" >/dev/null 2>&1 && [[ -s $3 ]]
+    local expected=$4
+    [[ $expected =~ ^[1-9][0-9]*$ ]]
+    debugfs -R "dump $2 $3" "$1" >/dev/null 2>&1
+    [[ $(stat -c %s -- "$3") == "$expected" ]]
 }
 
 stage=system-filesystem
@@ -38,13 +45,16 @@ stage=apex-location
 for dir in /system/apex /apex; do
     for suffix in apex capex; do
         path="$dir/com.android.adbd.$suffix"
-        if dump_file "$image" "$path" package.zip; then
+        size=$(inode_size "$image" "$path")
+        if [[ -n $size ]]; then
             echo "package=$path"
             break 2
         fi
     done
 done
-[[ -s package.zip ]]
+[[ -n $size ]]
+stage=apex-extraction
+dump_file "$image" "$path" package.zip "$size"
 if [[ $suffix == capex ]]; then
     stage=original_apex
     unzip -p package.zip original_apex > module.apex
@@ -56,7 +66,8 @@ unzip -p module.apex apex_payload.img > payload.img
 stage=payload-filesystem
 check_filesystem payload.img payload
 stage=bin/adbd
-dump_file payload.img /bin/adbd adbd
+size=$(inode_size payload.img /bin/adbd)
+dump_file payload.img /bin/adbd adbd "$size"
 stage=elf-header
 readelf -h adbd >/dev/null
 stage=sha256

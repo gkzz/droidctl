@@ -719,13 +719,18 @@ The job requests `system-images;android-37.0;google_apis_ps16k;x86_64` and logs 
 The [inspection script](../../.github/scripts/sdk-adbd-identity.sh) converts Android sparse images before reading ext4 with debugfs.
 It checks `/system/apex` and `/apex` for `com.android.adbd.apex` or `com.android.adbd.capex`.
 For compressed packages it first extracts `original_apex`. It reads `/bin/adbd` from the ext4 file system in `apex_payload.img`.
+The script compares each extracted package and binary with the byte count in its ext4 inode.
+If a count is missing or differs, the script stops before printing the digest or Build ID.
 The script prints the package path, SHA-256 and ELF Build ID. A missing or ambiguous Build ID yields `unknown`.
 The script reports the file system type for each image or `unknown` when identification fails.
 Only ext4 proceeds to extraction. An unsupported layout or extraction error fails the job and names the failed stage.
 The script deletes temporary files on exit. The workflow uploads no binary artifacts.
 
 The [host tests](../../tests/sdk-adbd-identity.sh) recovered the expected digest and Build ID from synthetic ext4 images with both package formats.
-They distinguished ext2 from empty input and rejected an ext4 image without a matching package. The Android 17 SDK layout and sparse conversion remain unverified.
+They distinguished ext2 from empty input and rejected an ext4 image without a matching package.
+The tests also confirmed that truncated package and binary reads fail at `apex-extraction` and `bin/adbd`, respectively.
+The size check cannot detect corruption that preserves the file length.
+The Android 17 SDK layout and sparse conversion remain unverified.
 A digest identifies packaged bytes. It cannot establish which daemon served a request or prove transport continuity.
 
 ##### Where the guest loses the transport argument
