@@ -84,8 +84,9 @@ func TestHandoffLossBeforeSocketWrite(t *testing.T) {
 				if !errors.Is(err, ErrTransportLost) || ctx.Err() != nil {
 					t.Fatalf("dispatch = %v, want transport loss", err)
 				}
-				if !tc.delayClose && !errors.Is(err, net.ErrClosed) {
-					t.Fatalf("missing socket close error: %v", err)
+				wantClosed := !tc.delayClose
+				if errors.Is(err, net.ErrClosed) != wantClosed {
+					t.Fatalf("dispatch = %v, want net.ErrClosed = %t", err, wantClosed)
 				}
 			case <-ctx.Done():
 				t.Fatal("dispatch did not finish")
