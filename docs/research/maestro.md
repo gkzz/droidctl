@@ -285,6 +285,14 @@ The fresh socket delivered the marker to the replacement. The checker returned `
 The [host tests](../../internal/adb/session_test.go) simulate transport loss or an explicit session close while selection is pending.
 A separate test reports transport loss after the client reads `OKAY` and before the final session check. It keeps the selected socket open and verifies that the client sends no marker.
 
+The [socket test](../../internal/adb/handoff_before_write_test.go) pauses the marker after the final session check and before the underlying Unix socket write.
+The tracker then reports an empty device list. Both cases return `ErrTransportLost`, but the simulated ADB server observes different outcomes.
+
+- With session cancellation active, the test waits for EOF before resuming the write. The server receives no marker bytes, and the write returns `net.ErrClosed`.
+- The negative control keeps the socket open by using only the caller deadline for the exchange. The server receives the complete marker after the tracker reports loss.
+
+The control models a delayed socket close. It does not measure how often this ordering occurs with ADB. Treat delivery as unknown when only the caller error is available.
+
 The [write tests](../../internal/adb/handoff_write_test.go) simulate transport loss during `Write` after the socket accepts zero bytes, the four-byte length prefix or the entire frame.
 The caller receives the transport loss and any socket write error. A second marker triggers neither transport selection nor another write.
 A separate test checks the result immediately after a successful write. It covers caller cancellation, server shutdown and transport loss without relying on the outer session checks.
