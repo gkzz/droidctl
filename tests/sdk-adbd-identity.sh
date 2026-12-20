@@ -8,7 +8,7 @@ if [[ ! -f "$identity_script" ]]; then
   exit 1
 fi
 
-for tool in mke2fs debugfs zip unzip sha256sum readelf; do
+for tool in mke2fs debugfs img2simg simg2img zip unzip sha256sum readelf; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     printf 'required test tool not found: %s\n' "$tool" >&2
     exit 1
@@ -34,6 +34,9 @@ make_payload() {
   local payload_root=$1
   mkdir -p "$payload_root/bin"
   cp "$binary" "$payload_root/bin/adbd"
+  if [[ ${2:-} == truncated ]]; then
+    truncate -s 1024 "$payload_root/bin/adbd"
+  fi
   truncate -s 16M "$payload_root/../apex_payload.img"
   mke2fs -q -t ext4 -b 1024 -F -d "$payload_root" "$payload_root/../apex_payload.img"
 }
@@ -52,6 +55,7 @@ expect_identity() {
     printf 'identity lookup failed for supported fixture: %s\n' "$image" >&2
     return 1
   }
+  grep -Fxq "package=$2" <<<"$result"
   if ! grep -Fxq "SHA-256=$expected_sha" <<<"$result"; then
     printf 'missing expected SHA-256 in output for %s\n%s\n' "$image" "$result" >&2
     return 1
@@ -62,32 +66,26 @@ expect_identity() {
   fi
 }
 
-for location in apex capex; do
-  fixture="$work_dir/$location"
-  payload_root="$fixture/payload-root"
-  mkdir -p "$payload_root"
-  make_payload "$payload_root"
-  apex_file="$fixture/adbd.apex"
-  (cd "$fixture" && zip -q "$apex_file" apex_payload.img)
-
-  system_root="$fixture/system-root"
-  if [[ "$location" == apex ]]; then
-    target_dir="$system_root/system/apex"
-    target_file="$target_dir/com.android.adbd.apex"
-    mkdir -p "$target_dir"
-    cp "$apex_file" "$target_file"
-  else
-    target_dir="$system_root/system/apex"
-    target_file="$target_dir/com.android.adbd.capex"
-    mkdir -p "$target_dir"
-    capex_root="$fixture/capex-root"
-    mkdir -p "$capex_root"
-    cp "$apex_file" "$capex_root/original_apex"
-    (cd "$capex_root" && zip -q "$target_file" original_apex)
-  fi
-  image="$fixture/system.img"
-  make_system_image "$system_root" "$image"
-  expect_identity "$image"
+for location in system/apex apex; do
+  for suffix in apex capex; do
+    fixture="$work_dir/$location/$suffix"
+    make_payload "$fixture/payload-root"
+    system_root="$fixture/system-root"
+    mkdir -p "$system_root/$location"
+    package="/$location/com.android.adbd.$suffix"
+    (cd "$fixture" && zip -q module.zip apex_payload.img)
+    if [[ $suffix == apex ]]; then
+      mv "$fixture/module.zip" "$system_root$package"
+    else
+      mv "$fixture/module.zip" "$fixture/original_apex"
+      (cd "$fixture" && zip -q "$system_root$package" original_apex)
+    fi
+    image="$fixture/system.img"
+    make_system_image "$system_root" "$image"
+    expect_identity "$image" "$package"
+    img2simg "$image" "$fixture/system.sparse.img"
+    expect_identity "$fixture/system.sparse.img" "$package"
+  done
 done
 
 # Both fixtures use 1 KiB blocks. Keep the first block of the target file.
@@ -98,7 +96,7 @@ truncate_inside_file() {
   truncate -s "$((block * 1024))" "$1"
 }
 
-expect_incomplete_extraction() {
+expect_failure_before_identity() {
   local output="$work_dir/broken.out"
   if bash "$identity_script" "$1" >"$output" 2>&1 ||
      grep -Eq '^(SHA-256|ELF Build ID)=' "$output" ||
@@ -109,9 +107,26 @@ expect_incomplete_extraction() {
   fi
 }
 
-fixture="$work_dir/apex"
+fixture="$work_dir/system/apex/apex"
+# Simulate a notes error with exit code zero after a successful header check.
+mkdir "$work_dir/stubs"
+cat >"$work_dir/stubs/readelf" <<'STUB'
+#!/usr/bin/env bash
+if [[ $1 == -n ]]; then
+  echo 'readelf: Error: invalid note' >&2
+fi
+exec "$REAL_READELF" "$@"
+STUB
+chmod +x "$work_dir/stubs/readelf"
+REAL_READELF=$(command -v readelf) PATH="$work_dir/stubs:$PATH" \
+  expect_failure_before_identity "$fixture/system.img" elf-notes
+
+# Preserve the sparse header but omit its declared chunks.
+head -c 28 "$fixture/system.sparse.img" >"$work_dir/broken.sparse.img"
+expect_failure_before_identity "$work_dir/broken.sparse.img" sparse-conversion
+
 truncate_inside_file "$fixture/system.img" /system/apex/com.android.adbd.apex
-expect_incomplete_extraction "$fixture/system.img" apex-extraction
+expect_failure_before_identity "$fixture/system.img" apex-extraction
 
 # Repackage the truncated payload so the enclosing ZIP is valid.
 truncate_inside_file "$fixture/apex_payload.img" /bin/adbd
@@ -119,7 +134,15 @@ broken="$work_dir/broken"
 mkdir -p "$broken/system/apex"
 (cd "$fixture" && zip -q "$broken/system/apex/com.android.adbd.apex" apex_payload.img)
 make_system_image "$broken" "$work_dir/broken.img"
-expect_incomplete_extraction "$work_dir/broken.img" bin/adbd
+expect_failure_before_identity "$work_dir/broken.img" bin/adbd
+
+# The inode size is correct, but the ELF was already damaged before packaging.
+fixture="$work_dir/bad-elf"
+mkdir -p "$fixture/system-root/apex"
+make_payload "$fixture/payload-root" truncated
+(cd "$fixture" && zip -q system-root/apex/com.android.adbd.apex apex_payload.img)
+make_system_image "$fixture/system-root" "$fixture/system.img"
+expect_failure_before_identity "$fixture/system.img" elf-header
 
 unsupported="$work_dir/unsupported.img"
 truncate -s 8M "$unsupported"
