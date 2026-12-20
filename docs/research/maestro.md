@@ -256,7 +256,8 @@ The runner checks Maestro 2.13.0 and runs the English Wikipedia flow once withou
 It preserves the original exit code and leaves the dialog open. No retry or recovery runs.
 The summary reports `wikipedia_text_not_visible` for the welcome text assertion.
 Check `step_system_ui_anr` for the failed step and `system_ui_anr` for the later hierarchy.
-A candidate requires the System UI title and both dialog controls. Missing hierarchies leave the result unknown.
+A candidate requires the System UI title and both dialog controls. A missing hierarchy leaves the result unknown.
+If either ANR control appears without a readable title, both app markers report `unknown`.
 Only host tests have verified this droidctl flow so far.
 
 ### First-failure trial

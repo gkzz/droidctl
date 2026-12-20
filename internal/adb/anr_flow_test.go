@@ -16,6 +16,8 @@ func TestANRFlowEvidence(t *testing.T) {
 	const dialog = `<hierarchy><node package="android" resource-id="android:id/alertTitle" text="Pixel Launcher isn’t responding"/><node package="android" resource-id="android:id/aerr_close"/><node package="android" resource-id="android:id/aerr_wait"/></hierarchy>`
 	for _, tc := range []struct{ name, log, ui, want string }{
 		{"wikipedia", `Assertion '"All the world's knowledge" is visible' failed.`, strings.Replace(dialog, "Pixel Launcher", "System UI", 1), "maestro_failure=wikipedia_text_not_visible pixel_launcher_anr=no_match system_ui_anr=candidate"},
+		{"blank title", "", strings.Replace(dialog, "Pixel Launcher isn’t responding", "  ", 1), "pixel_launcher_anr=unknown system_ui_anr=unknown"},
+		{"ordinary screen", "", `<hierarchy><node package="android" resource-id="android:id/content"/></hierarchy>`, "pixel_launcher_anr=no_match system_ui_anr=no_match"},
 		{"launcher", "Element not found: Text matching regex: Input/Keyboard private", dialog, "maestro_failure=input_keyboard_not_found pixel_launcher_anr=candidate"},
 		{"size", "Screenshot size mismatch: private", "<hierarchy/>", "maestro_failure=screenshot_size_mismatch pixel_launcher_anr=unknown"},
 		{"threshold", "Comparison error: Assert screenshot matches private - threshold not met", "<hierarchy/>", "maestro_failure=screenshot_comparison pixel_launcher_anr=unknown"},
@@ -160,6 +162,9 @@ func (s dialogSignature) marker(app string) string {
 	if s.nodes == 0 || s.titles > 1 || s.closeButtons > 1 || s.waitButtons > 1 {
 		return "unknown"
 	}
+	if (s.closeButtons > 0 || s.waitButtons > 0) && strings.TrimSpace(s.title) == "" {
+		return "unknown"
+	}
 	if matched && s.closeButtons == 1 && s.waitButtons == 1 {
 		return "candidate"
 	}
@@ -193,6 +198,10 @@ func TestANRFailedStepSummary(t *testing.T) {
 	for _, tc := range []struct{ name, metadata, tree, shot, want string }{
 		{"pixel launcher retry", commands, dialog, "step-004-private.png", "step_screenshot=present step_pixel_launcher_anr=candidate"},
 		{"earlier warning", strings.Replace(commands, "COMPLETED", "WARNED", 1), dialog, "step-004-private.png", "step_screenshot=present step_pixel_launcher_anr=candidate"},
+		{"missing title", commands, strings.Replace(systemUI, "android:id/alertTitle", "other", 1), "step-004-private.png", "step_pixel_launcher_anr=unknown step_system_ui_anr=unknown"},
+		{"empty title", commands, strings.Replace(systemUI, "System UI isn't responding", "", 1), "step-004-private.png", "step_pixel_launcher_anr=unknown step_system_ui_anr=unknown"},
+		{"close only", commands, `{"attributes":{"resource-id":"android:id/aerr_close"}}`, "step-004-private.png", "step_pixel_launcher_anr=unknown step_system_ui_anr=unknown"},
+		{"wait only", commands, `{"attributes":{"resource-id":"android:id/aerr_wait"}}`, "step-004-private.png", "step_pixel_launcher_anr=unknown step_system_ui_anr=unknown"},
 		{"system UI first attempt", commands, systemUI, "step-004-private.png", "step_screenshot=present step_pixel_launcher_anr=no_match step_system_ui_anr=candidate"},
 		{"conflicting title", commands, withExtraNode(`{"resource-id":"android:id/alertTitle","text":"System UI isn't responding"}`), "step-004-private.png", "step_screenshot=present step_pixel_launcher_anr=unknown"},
 		{"duplicate close", commands, withExtraNode(`{"resource-id":"android:id/aerr_close"}`), "step-004-private.png", "step_screenshot=present step_pixel_launcher_anr=unknown"},
