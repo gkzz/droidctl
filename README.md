@@ -16,6 +16,21 @@ go run ./cmd/droidctl device list --output json
 The list includes offline and unauthorized devices. An empty list is a successful result.
 Use [server options](docs/specs/cli.md#configuration) to choose the endpoint. The installed ADB client can start a local server or replace an incompatible one.
 
+## Check one device in GitHub Actions
+
+After starting the emulator on a Linux runner, use the [check-device action](.github/actions/check-device/action.yml).
+Replace `<commit-sha>` with the full droidctl commit ID you reviewed.
+
+```yaml
+- uses: gkzz/droidctl/.github/actions/check-device@<commit-sha>
+  with:
+    serial: emulator-5554
+```
+
+The action builds the CLI from that revision. Provide Go with automatic toolchain selection, Bash, jq and the same adb executable that started the server.
+The check queries `127.0.0.1:5037` once and requires exactly one device with the requested serial in state `device`.
+It does not wait for Android to finish booting or guarantee that later commands reach the same connection.
+
 ## Development
 
 - See the [contribution guide](CONTRIBUTING.md) to report an issue or submit a change.

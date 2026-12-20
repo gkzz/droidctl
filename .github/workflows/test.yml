@@ -40,6 +40,9 @@ jobs:
         run: make install-go-apply
       - name: Test
         run: make test
+      - name: Test device check action
+        if: runner.os == 'Linux'
+        run: bash tests/check-device.sh
       - name: Race detector
         run: make go-test-race
       - name: Build
