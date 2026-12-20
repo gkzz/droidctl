@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -169,13 +170,62 @@ func stockControl(t *testing.T, shell func(string) (string, error)) stockMarkers
 		_, err = io.ReadFull(conn, buf)
 		received <- err == nil && string(buf) == m.lan
 	}()
-	service := fmt.Sprintf("shell:: %s; log -p i -t DroidctlProbe %s''%s && echo ok; printf %s''%s | toybox nc -w 3 10.0.2.2 %d", m.route, m.guest[:8], m.guest[8:], m.lan[:8], m.lan[8:], listener.Addr().(*net.TCPAddr).Port)
+	service := m.service(listener.Addr().(*net.TCPAddr).Port)
 	out, err := shell(service)
-	if err != nil || out != "ok" {
-		t.Fatal("guest marker control did not complete")
+	if err != nil {
+		t.Fatal("ADB shell exchange failed during marker control")
+	}
+	switch out {
+	case "log_failed":
+		t.Fatal("guest log command failed")
+	case "lan_failed":
+		t.Fatal("guest LAN command failed")
+	case "ok":
+	default:
+		t.Fatal("unexpected marker control response")
 	}
 	if !<-received {
 		t.Fatal("LAN control did not reach the host listener")
 	}
 	return m
+}
+
+func (m stockMarkers) service(port int) string {
+	return fmt.Sprintf(`shell:route=%s
+if ! log -p i -t DroidctlProbe %s''%s >/dev/null 2>&1; then
+  echo log_failed
+elif ! printf %s''%s | toybox nc -w 3 10.0.2.2 %d >/dev/null 2>&1; then
+  echo lan_failed
+else
+  echo ok
+fi`, m.route, m.guest[:8], m.guest[8:], m.lan[:8], m.lan[8:], port)
+}
+
+func TestStockControlService(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires a POSIX shell")
+	}
+	m := stockMarkers{guest: "guest123456", lan: "lan123456", route: "route123456"}
+	service := m.service(1234)
+	if !strings.HasPrefix(service, "shell:") || !strings.Contains(service, m.route) || strings.Contains(service, m.guest) || strings.Contains(service, m.lan) {
+		t.Fatal("only the route marker should appear intact in the shell request")
+	}
+	for _, tc := range []struct{ name, log, lan, want string }{
+		{"warnings", "0", "0", "ok"},
+		{"log failure", "1", "0", "log_failed"},
+		{"LAN failure", "0", "1", "lan_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := `log() { echo warning >&2; return ` + tc.log + `; }
+toybox() { echo warning >&2; return ` + tc.lan + `; }
+`
+			cmd := exec.CommandContext(t.Context(), sh, "-c", stub+strings.TrimPrefix(service, "shell:"))
+			cmd.Env = []string{"PATH=/nonexistent"}
+			out, err := cmd.CombinedOutput()
+			if err != nil || strings.TrimSpace(string(out)) != tc.want {
+				t.Fatalf("expected only %q from simulated control", tc.want)
+			}
+		})
+	}
 }
