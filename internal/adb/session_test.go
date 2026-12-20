@@ -217,15 +217,27 @@ func closeSessionConcurrently(t *testing.T, ctx context.Context, session *Transp
 }
 
 func TestTransportSessionInterruptsPendingCheck(t *testing.T) {
-	for _, mode := range []string{"transport loss", "close"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		marker, closeSession bool
+	}{
+		{name: "transport loss"},
+		{name: "close", closeSession: true},
+		{name: "loss during marker selection", marker: true},
+		{name: "close during marker selection", marker: true, closeSession: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			server, listener := newManagedTestServer(t)
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			session, tracker := startTestSession(t, ctx, server, listener)
-			probe, result := pendingTransportCheck(t, ctx, session, listener)
+			check := session.CheckTransport
+			if tc.marker {
+				check = func(ctx context.Context) error { return session.sendHandoffMarker(ctx, "pending") }
+			}
+			probe, result := pendingTransportCheck(t, ctx, check, listener)
 			// Leave the probe unanswered so only session shutdown can interrupt it.
-			if mode == "close" {
+			if tc.closeSession {
 				closeSessionConcurrently(t, ctx, session, 1)
 			} else {
 				defer session.Close()
@@ -238,7 +250,7 @@ func TestTransportSessionInterruptsPendingCheck(t *testing.T) {
 				if !errors.Is(err, ErrTransportLost) || errors.Is(err, context.DeadlineExceeded) {
 					t.Fatalf("pending check = %v", err)
 				}
-				if mode == "close" && !errors.Is(err, context.Canceled) {
+				if tc.closeSession && !errors.Is(err, context.Canceled) {
 					t.Fatalf("pending check lost cancellation cause: %v", err)
 				}
 			case <-ctx.Done():
@@ -251,10 +263,48 @@ func TestTransportSessionInterruptsPendingCheck(t *testing.T) {
 	}
 }
 
-func pendingTransportCheck(t *testing.T, ctx context.Context, session *TransportSession, listener *net.UnixListener) (net.Conn, <-chan error) {
+func TestHandoffMarkerLossAfterSelection(t *testing.T) {
+	server, listener := newManagedTestServer(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	session, tracker := startTestSession(t, ctx, server, listener)
+	defer session.Close()
+
+	probe, result := pendingTransportCheck(t, ctx, func(ctx context.Context) error {
+		return server.exchange(ctx, "host:transport-id:9", func(conn net.Conn) error {
+			// Only report loss once the client has read OKAY. Keep the selected
+			// socket open so cancellation cannot mask an attempted marker write.
+			if _, err := io.WriteString(tracker, "0000"); err != nil {
+				return err
+			}
+			select {
+			case <-session.Done():
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return session.writeSelectedMarker(ctx, conn, "after-selection")
+		})
+	}, listener)
+	if _, err := io.WriteString(probe, "OKAY"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-result:
+		if !errors.Is(err, ErrTransportLost) || !errors.Is(context.Cause(session.ctx), ErrTransportLost) || ctx.Err() != nil {
+			t.Fatalf("dispatch after selection = %v, want transport loss", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("dispatch did not stop")
+	}
+	if _, err := readADBString(probe); !errors.Is(err, io.EOF) {
+		t.Fatalf("selected socket read = %v, want EOF", err)
+	}
+}
+
+func pendingTransportCheck(t *testing.T, ctx context.Context, check func(context.Context) error, listener *net.UnixListener) (net.Conn, <-chan error) {
 	t.Helper()
 	result := make(chan error, 1)
-	go func() { result <- session.CheckTransport(ctx) }()
+	go func() { result <- check(ctx) }()
 	probe, err := listener.Accept()
 	if err != nil {
 		t.Fatal(err)

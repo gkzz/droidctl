@@ -85,6 +85,11 @@ type researchBoot struct {
 
 func bootResearchAVD(t *testing.T, avd string) researchBoot {
 	t.Helper()
+	return bootWithEmulator(t, func() func() { return startResearchEmulator(t, avd) })
+}
+
+func bootWithEmulator(t *testing.T, start func() func()) researchBoot {
+	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Fatal("the research AVD requires Linux")
 	}
@@ -110,7 +115,7 @@ func bootResearchAVD(t *testing.T, avd string) researchBoot {
 	if _, present := researchDevice(t); present {
 		t.Fatal("expected the research server to start without a device")
 	}
-	stopEmulator := startResearchEmulator(t, avd)
+	stopEmulator := start()
 	firstID := waitForResearchDevice(t, t.Context(), "first boot", 5*time.Minute, true)
 	for _, name := range []string{
 		"ro.build.version.sdk", "ro.build.id", "ro.build.fingerprint",
@@ -144,7 +149,9 @@ func startResearchProcess(t *testing.T, cmd *exec.Cmd) func() {
 	t.Helper()
 	var output managedStderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Stdout, cmd.Stderr = &output, &output
+	if cmd.Stdout == nil && cmd.Stderr == nil {
+		cmd.Stdout, cmd.Stderr = &output, &output
+	}
 	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

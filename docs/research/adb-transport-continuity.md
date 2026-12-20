@@ -619,6 +619,122 @@ If no violation appears but a control fails or required evidence is missing, mar
 Pass only if both controls succeed, both records cover the full window and no stale request reaches the replacement.
 Limit the result to the instrumented build and the observed interval.
 
+##### Assess a stock emulator before changing the image
+
+The table summarizes the Android documentation. The [stock AVD probe](#stock-avd-visibility-probe) below tests marker visibility on a running emulator.
+
+| Candidate | Documented scope | Evidence still needed |
+| --- | --- | --- |
+| [Emulator `-tcpdump`](https://developer.android.com/studio/run/emulator-commandline) | Packets on the virtual Ethernet LAN | Show that the capture includes the emulator's incoming ADB `OPEN` and identifies its connection. A host port alone can refer to successive emulators. |
+| [Logcat](https://developer.android.com/tools/logcat) | Android log messages in circular buffers | Show that the guest records the marker at execution start with its originating ADB connection. A matching message alone cannot identify that connection. |
+
+Neither documented interface establishes all the required fields. This leaves stock image support open.
+Before a Maestro trial, check the observers on a disposable instrumented test setup with a known process instance and guest boot.
+
+1. Send distinct control markers on two known connections to the same guest. Verify that each observer can distinguish the connections without copying labels from the other stream.
+2. Repeat after reconnect. Check that the observers distinguish the new connection even if the serial and transport ID stay the same.
+3. If either observer lacks attribution or coverage, record the gap and stop before collecting diagnostics. Identify which observation needs instrumentation before changing the guest image.
+
+The [offline checker](maestro.md#offline-handoff-checks) trusts the exporter to establish independence. Its synthetic tests cover missing probes, missing connection labels and conflicting observations with intact controls.
+Run them without a device from the repository root.
+
+```sh
+go test -race -count=1 ./internal/adb -run '^TestHandoffProbeAttribution$'
+```
+
+##### Stock AVD visibility probe
+
+Run `stock-observers` in the [manual workflow](../../.github/workflows/adb-emulator-research.yml) on a disposable runner.
+The [probe](../../internal/adb/stock_observer_test.go) boots one Android 17 AVD with filtered [Logcat output and virtual LAN capture](https://developer.android.com/studio/run/emulator-commandline).
+It sends one control through the dedicated TCP server, stops that server and sends another through the private managed server.
+These are separate discovery sessions. Never compare their transport IDs.
+
+Before the first control, the probe checks a list of candidate `adbd` paths with `test -f` and asks Toybox to hash readable files with SHA-256.
+It checks the filename in each response and reports the digest or `unknown`. It logs fixed failure labels without exposing raw shell output.
+The search stops at the first valid digest. A failed file check alone cannot distinguish a missing file from an access restriction.
+
+Compare the digest with a reference binary whose build records identify the source revision.
+A match identifies the file contents. It cannot establish which daemon handled either request.
+For a [maestro-playground trial](pixel-launcher-anr-feasibility.md), record the image and digest alongside the UI evidence.
+If transport loss makes the hierarchy unreliable, report [ANR detection](../specs/anr.md) as `indeterminate` and preserve the original Maestro result.
+
+Each control request contains a unique token and constructs two more tokens from fragments in the guest.
+One goes to the Android log. The other crosses the virtual LAN to a temporary listener on the [host loopback interface](https://developer.android.com/studio/run/emulator-networking-address).
+The guest must acknowledge the log command and the listener must receive the expected bytes.
+After the second control, the probe checks for both tagged messages immediately and every 100 ms for up to five seconds.
+It reports the initial and final presence flags in control order and the elapsed time. The probe never resends a marker.
+If either message remains missing, the probe still stops the emulator and checks the final output.
+Compare all three observations to identify messages that appeared during the wait or only in the final output.
+The probe also checks the final capture for the LAN and request tokens.
+Keep raw files in the test's temporary directory and outside artifact uploads.
+
+A successful test means the controls ran. It does not certify either observer.
+A missing LAN token leaves the capture uncalibrated. Even a matching request token would require packet decoding and connection attribution.
+A tagged log message alone cannot identify the connection or establish execution start. Keep the handoff verdict inconclusive.
+
+In [run 50605676549](https://github.com/gkzz/droidctl/actions/runs/50605676549), both tagged messages appeared in the first check and remained visible after shutdown.
+The probe needed no polling interval, so this run did not exercise delayed delivery.
+The final capture contained both LAN tokens and neither ADB request token. The originating connection remains unknown.
+
+The run used the SDK default hardware profile with `system-images;android-37.0;google_apis_ps16k;x86_64` and build `CE2A.260420.051.A3`.
+The guest reported `ro.product.locale=en-US` and an empty `persist.sys.locale`.
+
+[Run 50618874704](https://github.com/gkzz/droidctl/actions/runs/50618874704) repeated the probe at `c0c8811` with the same image, build, profile and locale settings.
+Both messages matched the exact tag on the first check and after shutdown. The LAN and request token results were unchanged.
+Neither run exercised the final read at timeout. The two servers cannot establish continuity across a reconnect on one managed server.
+
+[Run 50631158332](https://github.com/gkzz/droidctl/actions/runs/50631158332) repeated the probe at commit [`8fc6e82`](https://github.com/gkzz/droidctl/commit/8fc6e82ed1e9806ca511c6eb83c190409e8d88e4).
+It used `system-images;android-37.0;google_apis_ps16k;x86_64`, the SDK default hardware profile, Android build `CE2A.260420.051.A3` and locale `en-US`.
+The probe redirected the file to standard input and reported `unknown`. This run did not identify why the digest was unavailable.
+Both tagged Logcat messages and both LAN tokens were visible. Neither ADB request token appeared in the capture.
+Both messages appeared on the first check. The probe did not exercise the timeout read.
+The two controls used separate discovery sessions. These observations do not attribute a guest process to a connection or prove transport continuity.
+
+[Run 50631809069](https://github.com/gkzz/droidctl/actions/runs/50631809069) at commit [`3162ea0`](https://github.com/gkzz/droidctl/commit/3162ea00ca8e15fe5e1dfdc575c65ec554ee9468) returned `unknown` for `/apex/com.android.adbd/bin/adbd`.
+The file check reported false, so that run did not produce a guest digest.
+The image, build, profile, locale and marker observations matched the previous run. Both Logcat markers and LAN tokens appeared, while neither request token appeared in the capture.
+
+[Run 50632218544](https://github.com/gkzz/droidctl/actions/runs/50632218544) at commit [`58a192f`](https://github.com/gkzz/droidctl/commit/58a192f9fd12b4d2a6c1f56bdfcfff6c9024cb2a) checked six candidate locations: `/system/bin/adbd`, `/apex/com.android.adbd/bin/adbd`, `/apex/com.google.android.adbd/bin/adbd`, `/system_ext/bin/adbd`, `/vendor/bin/adbd` and `/sbin/adbd`.
+Each check logged `unavailable`, and every reported digest was `unknown`.
+The run used image `system-images;android-37.0;google_apis_ps16k;x86_64` at revision 7, the SDK default profile, build `CE2A.260420.051.A3`, locale `en-US` and an empty `persist.sys.locale`.
+Both tagged Logcat markers and both LAN tokens were visible. Neither ADB request token appeared in the capture. Both messages appeared on the first check, so the probe did not exercise the timeout read.
+The candidate checks do not identify a readable guest binary. Transport attribution remains inconclusive.
+
+The optional `hash-as-root` workflow input defaults to false. Use it only with a disposable userdebug emulator.
+After the ordinary checks, the probe checks the build type and emulator properties before requesting `su 0` for one fixed Toybox hash command.
+The probe does not restart the daemon.
+
+[Run 50632879868](https://github.com/gkzz/droidctl/actions/runs/50632879868) at commit `691831e` enabled this input on the same Android 17 image and SDK default profile.
+The build was `CE2A.260420.051.A3` with `ro.product.locale=en-US` and an empty `persist.sys.locale`.
+The command for `/apex/com.android.adbd/bin/adbd` failed and the digest remained `unknown`.
+The failure label cannot distinguish a failed privilege request from a failed hash command.
+Both Logcat markers appeared on the first check. The capture contained both LAN tokens and neither request token.
+
+##### Where the guest loses the transport argument
+
+These findings cover the Apache 2.0 sources at the [AOSP revision above](#source-findings). We have not matched that revision to the guest binary.
+
+1. The [ADB packet handler](https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/adb.cpp#363) receives the service destination and transport together for an `OPEN`.
+2. The [local socket factory](https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/sockets.cpp#403) and [service dispatcher](https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/services.cpp#77) pass the transport to the [daemon shell branch](https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/daemon/services.cpp#320).
+3. [ShellService](https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/daemon/services.cpp#85) receives the transport but passes only the command, terminal type, subprocess type and protocol to `StartSubprocess`.
+4. The [child process](https://android.googlesource.com/platform/packages/modules/adb/+/f4ba8d73079b99532069dbe888a58167b8723d6c/daemon/shell_service.cpp#391) attempts to execute the shell with the command. This call alone cannot establish that the marker started.
+
+The current [control command](../../internal/adb/stock_observer_test.go) assigns the request token to a shell variable.
+It builds different tokens for Logcat and the LAN listener. Neither output carries an independently observed connection identity.
+
+##### Proposed attribution trial
+
+Use a disposable test build. Keep the [two observation streams](maestro.md#offline-handoff-checks) separate.
+
+1. At the emulator endpoint, assign a fresh connection label on each accept. Record each decoded marker `OPEN` with its nonce and the receiving connection.
+2. In the guest, check whether each new host connection has a distinct guest channel lifetime. Stop if channels are shared or the mapping is ambiguous.
+3. Bind the guest channel generation to the child before launch. Have a dedicated test marker emit the nonce and generation at entry through a separate test channel.
+4. Calibrate both observers with known connections to the same boot. Repeat after reconnect on the same managed server, including reuse of the serial and port.
+
+Verify each mapping against the test harness independently. Never infer a connection from a nonce, the other observer's records or a reused transport ID.
+If the marker fails to start, keep the routing event. Missing execution evidence leaves the result inconclusive unless a routing violation already establishes failure.
+Do not enable diagnostics or retry a request on this evidence.
+
 ### Conditions for enabling a session
 
 Require a server guarantee that ties the discovered connection to service dispatch.

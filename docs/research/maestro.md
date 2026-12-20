@@ -187,7 +187,7 @@ This trial alone cannot establish the dispatch guarantee in #15.
 #### Offline handoff checks
 
 The [research test](../../internal/adb/handoff_research_test.go) evaluates one private JSON export at a time.
-It does not start Maestro, send ADB requests or collect observations. The repository has no live exporter for the two independent channels yet.
+It does not start Maestro, send ADB requests or collect observations. The exporter reads completed observation files. The emulator and guest still need independent instrumentation.
 The [uninterrupted](../../internal/adb/testdata/handoff-steady.json) and [replacement](../../internal/adb/testdata/handoff-replacement.json) examples contain synthetic data.
 
 From the repository root, run the host checks or replay an example with Go.
@@ -217,6 +217,88 @@ Use a trusted exporter with these inputs.
 A wrong destination, repeated probe or stale dispatch fails the identity check even if a control failed.
 Missing or out-of-order host events and blank identifiers or nonces leave the result inconclusive unless the evidence shows a violation. Both outcomes fail the Go test. A nonzero Maestro exit also fails the test independently of identity.
 The checker trusts the exporter's attribution and coverage claims. Keep collection disabled after a synthetic pass.
+
+#### Export independent handoff records
+
+The [test exporter](../../internal/adb/handoff_exporter_test.go) combines three private files from one run. The [routing control](#tcp-reconnect-routing-control) also uses a real ADB server with a synthetic peer.
+Keep the directory outside the repository and artifact upload paths. Finish writing all files before exporting.
+
+- Write `host.json` using the example fields above, excluding `Routing` and `Execution`. Record the first Maestro exit immediately.
+- Write emulator ADB `OPEN` observations to `routing.jsonl` and guest execution starts to `execution.jsonl`.
+  Each observer must independently identify the process, boot and connection. Never derive one stream from the other.
+- Start each stream with `begin` before the opening control. Number every record consecutively from 1.
+  Write one `event` per observation, including duplicates. Record any loss of coverage with `gap`. Finish with `end` after the closing control.
+
+These synthetic lines show the beginning of the routing stream. Use `execution` as the channel for the guest stream.
+
+```jsonl
+{"Channel":"routing","Run":"run1","Sequence":1,"Kind":"begin"}
+{"Channel":"routing","Run":"run1","Sequence":2,"Kind":"event","Nonce":"c1","Target":{"Process":"p1","Boot":"b1","Connection":"managed1"}}
+```
+
+Set `DROIDCTL_HANDOFF_DIR` to the absolute path of the private directory. From the repository root, export and check the evidence.
+
+```sh
+DROIDCTL_HANDOFF_DIR="${DROIDCTL_HANDOFF_DIR:?}" go test -count=1 ./internal/adb -run '^TestExportMaestroHandoff$' &&
+  DROIDCTL_HANDOFF_EVIDENCE="$DROIDCTL_HANDOFF_DIR/evidence.json" go test -count=1 -v ./internal/adb -run '^TestMaestroHandoff$'
+```
+
+Use a filesystem that supports hard links. The exporter writes an owner-only temporary file and closes it before linking it to `evidence.json`.
+It never overwrites an existing file. An interruption can leave a private `evidence-*.partial` file, which does not block a retry.
+A successful export only confirms file creation. Missing streams, malformed records, gaps and mismatched run or channel labels invalidate coverage.
+The checker still evaluates attributable events for violations. Keep diagnostics disabled.
+
+#### Evidence publication checks
+
+The [publication tests](../../internal/adb/handoff_export_test.go) passed ten times each on ext4 and tmpfs under Linux x86-64 (WSL2).
+Two concurrent writers produced one owner-only file containing the successful writer's record. Neither writer left a temporary file.
+The final path stayed absent during a partial write, and a failed encoding allowed a retry. A child process also exited after writing one byte, before it could close the file or run deferred cleanup.
+Only a private partial file remained. A retry published complete evidence without changing that file. These tests did not simulate power loss.
+
+To repeat the checks from the repository root, set `root` to a writable temporary directory on the filesystem under test.
+
+```sh
+go test -race -count=10 -exec "env TMPDIR=${root:?}" ./internal/adb -run '^TestHandoff(ConcurrentPublication|InterruptedPublication|WriteRetry|PublishAfterWrite)$'
+```
+
+#### TCP reconnect routing control
+
+The [loopback test](../../internal/adb/handoff_loopback_test.go) checks whether the exporter and checker detect a deliberately misrouted probe.
+Use an isolated Linux host with `adb` on `PATH` and no attached devices. Run from the repository root.
+
+```sh
+DROIDCTL_ADB_LOOPBACK=handoff go test -race -count=3 -v -timeout 3m ./internal/adb -run '^TestHandoffRouting(Marker|Loopback)$'
+```
+
+For a hosted run, select `handoff-routing` in the [ADB emulator research workflow](../../.github/workflows/adb-emulator-research.yml). The separate `handoff` option runs offline checks.
+
+The test starts a private managed server and tracks a synthetic TCP peer. A test-only helper selects the tracked transport and writes a unique shell marker on the same socket. The original peer must receive the matching ADB `OPEN` packet.
+After reconnect, the test waits for the tracker to report the loss. The same helper must then reject a new marker with `ErrTransportLost`.
+The test checks for unexpected `OPEN` packets for 250 ms. If ADB assigns a different transport ID, the test reports a skip because it cannot reproduce stale routing through a reused ID.
+When ADB reuses the ID, the test deliberately bypasses `TransportSession` and selects the old ID on a fresh socket.
+It sends a unique marker and extracts the nonce from the second connection's ADB `OPEN` packet. The export records a coverage gap and omits guest execution evidence.
+
+In three local runs on Linux x86-64 (WSL2) with Platform-Tools 37.0.1 build `15733141`, the server reused ID `1` each time.
+The original peer received the control marker. The session rejected the next marker after observing the loss, and the replacement received no `OPEN` during the observation window.
+The fresh socket delivered the marker to the replacement. The checker returned `fail` in all three runs, so the detection test passed. A different run, a control nonce and a `WRTE` packet each produced `inconclusive` in the host tests.
+
+The [host tests](../../internal/adb/session_test.go) simulate transport loss or an explicit session close while selection is pending.
+A separate test reports transport loss after the client reads `OKAY` and before the final session check. It keeps the selected socket open and verifies that the client sends no marker.
+
+The [socket test](../../internal/adb/handoff_before_write_test.go) pauses the marker after the final session check and before the underlying Unix socket write.
+The tracker then reports an empty device list. Both cases return `ErrTransportLost`, but the simulated ADB server observes different outcomes.
+
+- With session cancellation active, the test waits for EOF before resuming the write. The server receives no marker bytes, and the write returns `net.ErrClosed`.
+- The negative control keeps the socket open by using only the caller deadline for the exchange. The server receives the complete marker after the tracker reports loss.
+
+The control models a delayed socket close. It does not measure how often this ordering occurs with ADB. Treat delivery as unknown when only the caller error is available.
+
+The [write tests](../../internal/adb/handoff_write_test.go) simulate transport loss during `Write` after the socket accepts zero bytes, the four-byte length prefix or the entire frame.
+The caller receives the transport loss and any socket write error. A second marker triggers neither transport selection nor another write.
+A separate test checks the result immediately after a successful write. It covers caller cancellation, server shutdown and transport loss without relying on the outer session checks.
+A complete local write does not prove delivery. The final check and the write remain separate operations, and cancellation cannot recall bytes that the socket has accepted.
+
+The peer executes no shell commands. This control does not verify Maestro or Android guest execution. A reconnect can still occur before the tracker reports the loss, so the test cannot establish continuous transport identity. Keep diagnostics disabled.
 
 #### System UI failures on Android 17
 
