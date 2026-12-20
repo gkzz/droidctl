@@ -146,6 +146,17 @@ func TestStockAVDObservers(t *testing.T) {
 		t.Logf("AVD %s port 5554 options %q; filtered logcat and LAN capture enabled", avd, transportBaselineOptions())
 		return startResearchProcess(t, cmd)
 	})
+	for _, path := range []string{"/system/bin/adbd", stockApexAdbd, "/apex/com.google.android.adbd/bin/adbd", "/system_ext/bin/adbd", "/vendor/bin/adbd", "/sbin/adbd"} {
+		digest := readStockAdbdDigest(t, boot.id, path)
+		t.Logf("guest %s SHA-256=%s", path, digest)
+		if digest != "unknown" {
+			break
+		}
+	}
+	if os.Getenv("DROIDCTL_STOCK_HASH_AS_ROOT") == "true" {
+		digest := readStockHash(t, boot.id, stockApexAdbd, stockRootHashService)
+		t.Logf("guest root check %s SHA-256=%s", stockApexAdbd, digest)
+	}
 	first := stockControl(t, func(service string) (string, error) {
 		conn := selectResearchTransport(t, boot.id)
 		defer func() { _ = conn.Close() }()
@@ -305,5 +316,119 @@ toybox() { echo warning >&2; return ` + tc.lan + `; }
 				t.Fatalf("expected only %q from simulated control", tc.want)
 			}
 		})
+	}
+}
+
+func TestStockAdbdDigest(t *testing.T) {
+	const stockAdbdPath = "/system/bin/adbd"
+	digest := strings.Repeat("01abcdef", 8)
+	for _, tc := range []struct{ name, output, want string }{
+		{"named file", digest + "  " + stockAdbdPath, digest},
+		{"tab", digest + "\t" + stockAdbdPath, digest},
+		{"long", digest + "a  " + stockAdbdPath, "unknown"},
+		{"uppercase", strings.ToUpper(digest) + "  " + stockAdbdPath, "unknown"},
+		{"missing filename", digest, "unknown"},
+		{"unavailable", "", "unknown"},
+		{"short", digest[1:] + "  " + stockAdbdPath, "unknown"},
+		{"invalid", "z" + digest[1:] + "  " + stockAdbdPath, "unknown"},
+		{"extra output", digest + "  " + stockAdbdPath + "\nprivate", "unknown"},
+		{"different input", digest + "  other", "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := stockAdbdDigest(tc.output, stockAdbdPath); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+const stockApexAdbd = "/apex/com.android.adbd/bin/adbd"
+const stockRootHashService = `shell:if [ "$(getprop ro.build.type)" = userdebug ] && { [ "$(getprop ro.kernel.qemu)" = 1 ] || [ "$(getprop ro.boot.qemu)" = 1 ]; }; then
+  /system/bin/su 0 /system/bin/toybox sha256sum ` + stockApexAdbd + ` 2>/dev/null || echo failed
+else echo skipped
+fi`
+
+func readStockAdbdDigest(t *testing.T, id uint64, path string) string {
+	t.Helper()
+	return readStockHash(t, id, path, `shell:file=`+path+`
+if [ ! -f "$file" ]; then echo unavailable
+elif [ ! -r "$file" ]; then echo unreadable
+else toybox sha256sum "$file" 2>/dev/null || echo failed
+fi`)
+}
+
+func readStockHash(t *testing.T, id uint64, path, service string) string {
+	t.Helper()
+	conn, err := dialResearchTransport(t.Context(), id)
+	if err != nil {
+		t.Log("guest adbd hash check: transport unavailable")
+		return "unknown"
+	}
+	defer func() { _ = conn.Close() }()
+	out, err := researchShell(conn, service)
+	if err != nil {
+		t.Log("guest adbd hash check: shell exchange failed")
+		return "unknown"
+	}
+	digest := stockAdbdDigest(out, path)
+	if digest == "unknown" {
+		switch out {
+		case "unavailable", "unreadable", "failed", "skipped":
+			t.Logf("guest adbd hash check: %s", out)
+		default:
+			t.Log("unexpected guest adbd hash response")
+		}
+	}
+	return digest
+}
+
+var stockDigestLine = regexp.MustCompile(`^([0-9a-f]{64})[ \t]+(.+)$`)
+
+func stockAdbdDigest(output, path string) string {
+	if match := stockDigestLine.FindStringSubmatch(output); match != nil && match[2] == path {
+		return match[1]
+	}
+	return "unknown"
+}
+
+func TestStockRootHashService(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires a POSIX shell")
+	}
+	const command = "/system/bin/su 0 /system/bin/toybox sha256sum /apex/com.android.adbd/bin/adbd"
+	if strings.Count(stockRootHashService, "/system/bin/su") != 1 || !strings.Contains(stockRootHashService, command) {
+		t.Fatal("expected one fixed adbd hash command")
+	}
+	// Replace the full privilege request before evaluating the guest guards.
+	script := strings.Replace(strings.TrimPrefix(stockRootHashService, "shell:"), command, "echo requested", 1)
+	for _, tc := range []struct{ build, kernel, boot, want string }{
+		{"userdebug", "1", "", "requested"},
+		{"userdebug", "", "1", "requested"},
+		{"userdebug", "", "", "skipped"},
+		{"user", "1", "1", "skipped"},
+		{"", "", "", "skipped"},
+	} {
+		stub := `getprop() {
+  case "$1" in
+    ro.build.type) echo "$BUILD" ;;
+    ro.kernel.qemu) echo "$KERNEL" ;;
+    ro.boot.qemu) echo "$BOOT" ;;
+  esac
+}
+`
+		cmd := exec.CommandContext(t.Context(), sh, "-c", stub+script)
+		cmd.Env = []string{"PATH=/nonexistent", "BUILD=" + tc.build, "KERNEL=" + tc.kernel, "BOOT=" + tc.boot}
+		out, err := cmd.CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != tc.want {
+			t.Fatalf("build=%q kernel=%q boot=%q: expected %s, got %q (%v)", tc.build, tc.kernel, tc.boot, tc.want, out, err)
+		}
+	}
+}
+
+func TestStockHashTransportUnavailable(t *testing.T) {
+	t.Setenv("ADB_SERVER_SOCKET", "tcp:invalid")
+	if got := readStockHash(t, 1, stockApexAdbd, stockRootHashService); got != "unknown" {
+		t.Fatalf("got %q on transport failure", got)
 	}
 }
