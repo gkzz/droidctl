@@ -17,6 +17,10 @@ on:
           - handoff
           - handoff-routing
           - mixed
+      hash-as-root:
+        description: Allow stock-observers to hash the fixed adbd file as root on the disposable userdebug AVD
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -148,6 +152,7 @@ jobs:
       - name: Check marker visibility on a stock AVD
         if: inputs.experiment == 'stock-observers'
         env:
+          DROIDCTL_STOCK_HASH_AS_ROOT: ${{ inputs.hash-as-root }}
           DROIDCTL_STOCK_RESEARCH_AVD: ${{ env.AVD_NAME }}
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"

@@ -146,12 +146,25 @@ func TestStockAVDObservers(t *testing.T) {
 		t.Logf("AVD %s port 5554 options %q; filtered logcat and LAN capture enabled", avd, transportBaselineOptions())
 		return startResearchProcess(t, cmd)
 	})
-	for _, path := range []string{"/system/bin/adbd", "/apex/com.android.adbd/bin/adbd", "/apex/com.google.android.adbd/bin/adbd", "/system_ext/bin/adbd", "/vendor/bin/adbd", "/sbin/adbd"} {
+	for _, path := range []string{"/system/bin/adbd", stockApexAdbd, "/apex/com.google.android.adbd/bin/adbd", "/system_ext/bin/adbd", "/vendor/bin/adbd", "/sbin/adbd"} {
 		digest := readStockAdbdDigest(t, boot.id, path)
 		t.Logf("guest %s SHA-256=%s", path, digest)
 		if digest != "unknown" {
 			break
 		}
+	}
+	if os.Getenv("DROIDCTL_STOCK_HASH_AS_ROOT") == "true" {
+		conn := selectResearchTransport(t, boot.id)
+		out, err := researchShell(conn, stockRootHashService)
+		_ = conn.Close()
+		digest := "unknown"
+		if err == nil {
+			digest = stockAdbdDigest(out, stockApexAdbd)
+			if out == "skipped" || out == "failed" {
+				t.Logf("guest root hash command: %s", out)
+			}
+		}
+		t.Logf("guest root check %s SHA-256=%s", stockApexAdbd, digest)
 	}
 	first := stockControl(t, func(service string) (string, error) {
 		conn := selectResearchTransport(t, boot.id)
@@ -337,6 +350,12 @@ func TestStockAdbdDigest(t *testing.T) {
 		})
 	}
 }
+
+const stockApexAdbd = "/apex/com.android.adbd/bin/adbd"
+const stockRootHashService = `shell:if [ "$(getprop ro.build.type)" = userdebug ] && { [ "$(getprop ro.kernel.qemu)" = 1 ] || [ "$(getprop ro.boot.qemu)" = 1 ]; }; then
+  /system/bin/su 0 /system/bin/toybox sha256sum ` + stockApexAdbd + ` 2>/dev/null || echo failed
+else echo skipped
+fi`
 
 func readStockAdbdDigest(t *testing.T, id uint64, path string) string {
 	t.Helper()
