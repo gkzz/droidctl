@@ -282,6 +282,10 @@ In three local runs on Linux x86-64 (WSL2) with Platform-Tools 37.0.1 build `157
 The original peer received the control marker. The session rejected the next marker after observing the loss, and the replacement received no `OPEN` during the observation window.
 The fresh socket delivered the marker to the replacement. The checker returned `fail` in all three runs, so the detection test passed. A different run, a control nonce and a `WRTE` packet each produced `inconclusive` in the host tests.
 
+The [host tests](../../internal/adb/session_test.go) simulate transport loss or an explicit session close while selection is pending.
+A separate test reports transport loss after the client reads `OKAY` and before the final session check. It keeps the selected socket open and verifies that the client sends no marker.
+These tests do not cover loss between the final check and the write or during the write.
+
 The peer executes no shell commands. This control does not verify Maestro or Android guest execution. A reconnect can still occur before the tracker reports the loss, so the test cannot establish continuous transport identity. Keep diagnostics disabled.
 
 ### First-failure trial

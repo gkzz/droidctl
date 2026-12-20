@@ -129,13 +129,17 @@ func (s *TransportSession) sendHandoffMarker(ctx context.Context, nonce string) 
 	defer interrupt()
 	selector := "host:transport-id:" + strconv.FormatUint(s.id, 10)
 	err := s.server.exchange(ctx, selector, func(conn net.Conn) error {
-		if err := errors.Join(s.err(), ctx.Err(), context.Cause(s.server.ctx)); err != nil {
-			return err
-		}
-		return writeADBRequest(conn, "shell:echo droidctl-"+nonce)
+		return s.writeSelectedMarker(ctx, conn, nonce)
 	})
 	if err != nil {
 		s.stop(err)
 	}
 	return s.err()
+}
+
+func (s *TransportSession) writeSelectedMarker(ctx context.Context, conn net.Conn, nonce string) error {
+	if err := errors.Join(s.err(), ctx.Err(), context.Cause(s.server.ctx)); err != nil {
+		return err
+	}
+	return writeADBRequest(conn, "shell:echo droidctl-"+nonce)
 }
