@@ -26,7 +26,7 @@ type loopbackProbe struct {
 func TestADBLoopback(t *testing.T) {
 	mode := os.Getenv("DROIDCTL_ADB_LOOPBACK")
 	switch mode {
-	case "session", "mixed":
+	case "session", "mixed", "handoff":
 		t.Skip("managed modes have separate loopback tests")
 	case "":
 		t.Skip("requires an isolated host and an explicit loopback mode")
