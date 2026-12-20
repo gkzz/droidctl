@@ -146,7 +146,13 @@ func TestStockAVDObservers(t *testing.T) {
 		t.Logf("AVD %s port 5554 options %q; filtered logcat and LAN capture enabled", avd, transportBaselineOptions())
 		return startResearchProcess(t, cmd)
 	})
-	t.Logf("guest %s SHA-256=%s", stockAdbdPath, readStockAdbdDigest(t, boot.id))
+	for _, path := range []string{"/system/bin/adbd", "/apex/com.android.adbd/bin/adbd", "/apex/com.google.android.adbd/bin/adbd", "/system_ext/bin/adbd", "/vendor/bin/adbd", "/sbin/adbd"} {
+		digest := readStockAdbdDigest(t, boot.id, path)
+		t.Logf("guest %s SHA-256=%s", path, digest)
+		if digest != "unknown" {
+			break
+		}
+	}
 	first := stockControl(t, func(service string) (string, error) {
 		conn := selectResearchTransport(t, boot.id)
 		defer func() { _ = conn.Close() }()
@@ -310,6 +316,7 @@ toybox() { echo warning >&2; return ` + tc.lan + `; }
 }
 
 func TestStockAdbdDigest(t *testing.T) {
+	const stockAdbdPath = "/system/bin/adbd"
 	digest := strings.Repeat("01abcdef", 8)
 	for _, tc := range []struct{ name, output, want string }{
 		{"named file", digest + "  " + stockAdbdPath, digest},
@@ -324,23 +331,21 @@ func TestStockAdbdDigest(t *testing.T) {
 		{"different input", digest + "  other", "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := stockAdbdDigest(tc.output); got != tc.want {
+			if got := stockAdbdDigest(tc.output, stockAdbdPath); got != tc.want {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
 	}
 }
 
-const stockAdbdPath = "/apex/com.android.adbd/bin/adbd"
-
-func readStockAdbdDigest(t *testing.T, id uint64) string {
+func readStockAdbdDigest(t *testing.T, id uint64, path string) string {
 	t.Helper()
 	conn, err := dialResearchTransport(t.Context(), id)
 	if err != nil {
 		return "unknown"
 	}
 	defer func() { _ = conn.Close() }()
-	out, err := researchShell(conn, `shell:file=`+stockAdbdPath+`
+	out, err := researchShell(conn, `shell:file=`+path+`
 if [ ! -f "$file" ]; then echo unavailable
 elif [ ! -r "$file" ]; then echo unreadable
 else toybox sha256sum "$file" 2>/dev/null || echo failed
@@ -348,7 +353,7 @@ fi`)
 	if err != nil {
 		return "unknown"
 	}
-	digest := stockAdbdDigest(out)
+	digest := stockAdbdDigest(out, path)
 	if digest == "unknown" {
 		switch out {
 		case "unavailable", "unreadable", "failed":
@@ -360,10 +365,10 @@ fi`)
 	return digest
 }
 
-var stockDigestLine = regexp.MustCompile(`^([0-9a-f]{64})[ \t]+` + regexp.QuoteMeta(stockAdbdPath) + `$`)
+var stockDigestLine = regexp.MustCompile(`^([0-9a-f]{64})[ \t]+(.+)$`)
 
-func stockAdbdDigest(output string) string {
-	if match := stockDigestLine.FindStringSubmatch(output); match != nil {
+func stockAdbdDigest(output, path string) string {
+	if match := stockDigestLine.FindStringSubmatch(output); match != nil && match[2] == path {
 		return match[1]
 	}
 	return "unknown"
