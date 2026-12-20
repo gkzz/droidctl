@@ -18,6 +18,8 @@ func TestHandoffExport(t *testing.T) {
 		{"truncated", "steady", "truncate", "inconclusive"},
 		{"string sequence", "steady", "string", "inconclusive"},
 		{"stale dispatch with string sequence", "replacement", "stale-string", "fail"},
+		{"stale dispatch with malformed target", "replacement", "stale-target", "fail"},
+		{"malformed target without violation", "steady", "target", "inconclusive"},
 		{"lost record", "steady", "sequence", "inconclusive"},
 		{"wrong run", "steady", "run", "inconclusive"},
 		{"missing coverage", "steady", "gap", "inconclusive"},
@@ -59,6 +61,10 @@ func TestHandoffExport(t *testing.T) {
 				lines := observerLines(t, channel, e.Run, events, tc.edit == "gap" || tc.edit == "stale")
 				if channel == "routing" {
 					switch tc.edit {
+					case "target", "stale-target":
+						i := len(lines) - 2
+						boot := events[len(events)-1].Target.Boot
+						lines[i] = strings.Replace(lines[i], `"Boot":"`+boot+`"`, `"Boot":123`, 1)
 					case "string", "stale-string":
 						i := len(lines) - 2
 						lines[i] = strings.Replace(lines[i], `"Sequence":5`, `"Sequence":"5"`, 1)
@@ -83,6 +89,9 @@ func TestHandoffExport(t *testing.T) {
 			}
 			path := filepath.Join(dir, "evidence.json")
 			got := readHandoff(t, path)
+			if (tc.edit == "target" || tc.edit == "stale-target") && got.Routing.Complete {
+				t.Fatal("malformed target left coverage complete")
+			}
 			if v := got.verdict(""); v != tc.want {
 				t.Fatalf("got %s, want %s", v, tc.want)
 			}

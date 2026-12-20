@@ -52,7 +52,7 @@ type observerRecord struct {
 	Channel, Run, Kind string
 	Sequence           jsontext.Value
 	Nonce              string
-	Target             *handoffTarget
+	Target             jsontext.Value
 }
 
 // Keep attributable events across gaps so an observed violation still wins.
@@ -92,11 +92,15 @@ func observeHandoff(dir, channel, run string) handoffTrace {
 			}
 			ended = r.Kind == "end"
 		case "event":
-			if r.Target == nil {
-				valid = false
-				r.Target = &handoffTarget{}
+			// A probe nonce can prove stale dispatch even without a usable target.
+			var target handoffTarget
+			if json.Unmarshal(r.Target, &target, json.RejectUnknownMembers(true)) != nil {
+				target = handoffTarget{}
 			}
-			trace.Events = append(trace.Events, handoffEvent{run, r.Nonce, *r.Target})
+			if !target.known() {
+				valid = false
+			}
+			trace.Events = append(trace.Events, handoffEvent{run, r.Nonce, target})
 		default:
 			valid = false
 		}
