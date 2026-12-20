@@ -40,13 +40,30 @@ jobs:
         run: make install-go-apply
       - name: Test
         run: make test
-      - name: Test device check action
+      - name: Test device check script
         if: runner.os == 'Linux'
         run: bash tests/check-device.sh
       - name: Race detector
         run: make go-test-race
       - name: Build
         run: make go-build
+
+      - name: Provide synthetic ADB for the action smoke test
+        if: runner.os == 'Linux'
+        run: |
+          bin="$(mktemp -d "$RUNNER_TEMP/adb.XXXXXXXX")"
+          cat > "$bin/adb" <<'ADB'
+          #!/usr/bin/env bash
+          [[ "$*" == "-H 127.0.0.1 -P 5037 devices -l" ]] || exit 2
+          printf 'List of devices attached\nemulator-5558 device transport_id:1\n'
+          ADB
+          chmod +x "$bin/adb"
+          echo "$bin" >> "$GITHUB_PATH"
+      - name: Smoke test the check-device action
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/check-device
+        with:
+          serial: emulator-5558
 
   device-list:
     if: github.event_name == 'workflow_dispatch' && inputs.include_android

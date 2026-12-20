@@ -11,7 +11,7 @@ cat > "$work_dir/bin/adb" <<'ADB'
 set -euo pipefail
 [[ "$*" == "-H 127.0.0.1 -P 5037 devices -l" ]] || exit 2
 if [[ "${ADB_FIXTURE_FAIL:-}" == true ]]; then
-  echo "synthetic adb failure" >&2
+  echo "synthetic adb failure: private-device-serial" >&2
   exit 1
 fi
 cat "$ADB_FIXTURE"
