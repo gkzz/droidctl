@@ -1,0 +1,13 @@
+title: "Research: "
+body:
+  - type: textarea
+    id: research
+    attributes:
+      label: Question and evidence
+      description: >-
+        What are you trying to learn? Describe what you observed, what remains
+        uncertain, and which examples would help. Use synthetic or sanitized
+        examples only. See the [discussion guide](https://github.com/gkzz/droidctl/blob/main/docs/discussions.md).
+      placeholder: Which parts of the UI hierarchy survive a failed Maestro step?
+    validations:
+      required: true

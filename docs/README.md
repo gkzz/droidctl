@@ -5,6 +5,7 @@
 - [Specification-driven TDD](tdd.md)
 - [Testing strategy](testing.md)
 - [Writing documentation](writing.md)
+- [Discussion guide](discussions.md)
 - [Architecture](architecture.md)
 - [Design principles](design-principles.md)
 - [Roadmap and release checklist](roadmap.md)

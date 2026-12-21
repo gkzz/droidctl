@@ -1,0 +1,13 @@
+title: "Proposal: "
+body:
+  - type: textarea
+    id: ideas
+    attributes:
+      label: Idea
+      description: >-
+        Who would benefit and why? Describe the problem, the outcome you want, and the feedback you need.
+        Use synthetic or sanitized examples only.
+        See the [discussion guide](https://github.com/gkzz/droidctl/blob/main/docs/discussions.md).
+      placeholder: Which recurring failures in maestro-playground should droidctl help diagnose?
+    validations:
+      required: true

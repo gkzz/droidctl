@@ -1,0 +1,13 @@
+title: "Proposal: "
+body:
+  - type: textarea
+    id: architecture
+    attributes:
+      label: Architecture proposal
+      description: >-
+        Describe the design decision, constraints, and alternatives. Compare trade-offs and explain which component owns each responsibility.
+        Use synthetic or sanitized examples only.
+        See the [discussion guide](https://github.com/gkzz/droidctl/blob/main/docs/discussions.md).
+      placeholder: Where should droidctl translate Maestro JSON into UI elements?
+    validations:
+      required: true

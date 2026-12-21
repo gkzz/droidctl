@@ -1,0 +1,13 @@
+title: "Proposal: "
+body:
+  - type: textarea
+    id: specs
+    attributes:
+      label: Specification proposal
+      description: >-
+        Describe the inputs and expected results. Include incomplete evidence, error cases, and acceptance criteria.
+        Use synthetic or sanitized examples only.
+        See the [discussion guide](https://github.com/gkzz/droidctl/blob/main/docs/discussions.md).
+      placeholder: When should droidctl report that it cannot identify an ANR dialog?
+    validations:
+      required: true
