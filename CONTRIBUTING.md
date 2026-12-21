@@ -4,7 +4,7 @@ You can report a bug, suggest an improvement, or submit a change to the code, te
 
 ## Report an issue
 
-Search the [existing issues](https://github.com/gkzz/droidctl/issues) before opening a new one. For a feature proposal or a large change, open an issue first to discuss the scope. See the [roadmap](docs/roadmap.md) for the first release.
+Search the [existing issues](https://github.com/gkzz/droidctl/issues) before opening a new one. For a feature proposal or a large change, follow the [discussion guide](docs/discussions.md) to agree on scope before opening an implementation issue. See the [roadmap](docs/roadmap.md) for the first release.
 
 For a bug report, include the revision you tested, your operating system, the steps to reproduce the issue, and the expected and actual results. For a device issue, include the Android image, build, locale, and device configuration when available. Use synthetic or sanitized examples for logs and screenshots. Keep secrets and personal data out of issues and pull requests.
 
@@ -35,4 +35,4 @@ fix(adb): preserve stderr when a command fails
 
 ## Open a pull request
 
-Push your branch to your fork and open a pull request against `main`. Write the title and description in English. Use the [pull request template](.github/pull_request_template.md) to explain the motivation, describe the change, and report local and CI results. Mention checks you did not run and link any related issue.
+Push your branch to your fork and open a pull request against `main`. Write the title and description in English. Use the [pull request template](.github/pull_request_template.md) to explain the motivation, describe the change, and report local and CI results. Mention checks you did not run and link any related discussion or issue.
