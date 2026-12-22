@@ -73,3 +73,34 @@ Only a match includes the original `title` and `resource_ids` in title, Close an
 | 3 | `indeterminate`, including read failures and input over 4 MiB, or failure to write the result |
 
 The helper runs without ADB. Keep its exit code separate from the original test result.
+
+Exit code 3 applies when the output write returns an error.
+On Unix, if the pipe reader closes early, the process may exit on `SIGPIPE` before the write returns.
+In that case, callers cannot rely on exit code 3 or a complete JSON result.
+
+### Check a saved hierarchy in CI
+
+Run this Bash example in a separate diagnostic step after the test.
+It requires `jq`, the binary built above, and a saved hierarchy at `hierarchy.json` in the working directory.
+Keep the original test result when reporting the job outcome.
+
+The shell can return 1 when it cannot open the input file.
+Capture the output from this invocation and check that exactly one JSON object agrees with the exit code before reporting a detection.
+
+```bash
+set -e
+code=0
+result=$(/tmp/anr-check < hierarchy.json) || code=$?
+
+if jq -se --argjson code "$code" '
+  length == 1 and (
+    ($code == 0 and .[0].status == "not_detected") or
+    ($code == 1 and .[0].status == "detected") or
+    ($code == 3 and .[0].status == "indeterminate")
+  )
+' <<< "$result" >/dev/null; then
+  printf '%s\n' "$result"
+else
+  printf 'No valid ANR result (exit %s)\n' "$code" >&2
+fi
+```
