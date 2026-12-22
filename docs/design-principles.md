@@ -49,6 +49,12 @@ Keep the guarantees in the [command and feature specifications](README.md#specif
 
 If a default prevents droidctl from meeting a guarantee, use the smallest deviation that satisfies it. Identify which controls enforce the command contract and which go beyond the contract.
 
+## Evidence-driven diagnostics
+
+Keep enough evidence for developers to reproduce each finding and review missed or incorrect detections.
+Measure detection accuracy against independently reviewed cases and report inconclusive results separately.
+Check whether the device returned to the expected state after recovery. Preserve the original test outcome even when recovery succeeds.
+
 ## Avoid speculative complexity
 
 Prefer the simplest design that satisfies supported use cases. Add custom mechanisms when a concrete need warrants their complexity and ongoing maintenance. A possible future use case alone is insufficient.
