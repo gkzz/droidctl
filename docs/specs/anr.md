@@ -51,3 +51,56 @@ Return the original title and all three resource IDs for a match.
 Report incomplete, ambiguous or malformed evidence as `indeterminate`.
 A usable hierarchy without this signature yields `not_detected`.
 The result cannot establish why a test failed or grant permission for recovery.
+
+### Offline research command
+
+From the repository root, build the helper and pass one saved Maestro hierarchy on standard input.
+This example uses the sanitized Pixel Launcher panel from the host tests.
+
+```sh
+go build -o /tmp/anr-check ./cmd/anr-check
+/tmp/anr-check < internal/adb/testdata/anr/pixel-launcher/pr85.json
+```
+
+The example exits with code 1 and writes one JSON object to standard output.
+Only a match includes the original `title` and `resource_ids` in title, Close and Wait order.
+
+| Exit code | Result |
+| --- | --- |
+| 0 | `not_detected` |
+| 1 | `detected` |
+| 2 | Unexpected arguments. The command prints usage on standard error. |
+| 3 | `indeterminate`, including read failures and input over 4 MiB, or failure to write the result |
+
+The helper runs without ADB. Keep its exit code separate from the original test result.
+
+Exit code 3 applies when the output write returns an error.
+On Unix, if the pipe reader closes early, the process may exit on `SIGPIPE` before the write returns.
+In that case, callers cannot rely on exit code 3 or a complete JSON result.
+
+### Check a saved hierarchy in CI
+
+Run this Bash example in a separate diagnostic step after the test.
+It requires `jq`, the binary built above, and a saved hierarchy at `hierarchy.json` in the working directory.
+Keep the original test result when reporting the job outcome.
+
+The shell can return 1 when it cannot open the input file.
+Capture the output from this invocation and check that exactly one JSON object agrees with the exit code before reporting a detection.
+
+```bash
+set -e
+code=0
+result=$(/tmp/anr-check < hierarchy.json) || code=$?
+
+if jq -se --argjson code "$code" '
+  length == 1 and (
+    ($code == 0 and .[0].status == "not_detected") or
+    ($code == 1 and .[0].status == "detected") or
+    ($code == 3 and .[0].status == "indeterminate")
+  )
+' <<< "$result" >/dev/null; then
+  printf '%s\n' "$result"
+else
+  printf 'No valid ANR result (exit %s)\n' "$code" >&2
+fi
+```
