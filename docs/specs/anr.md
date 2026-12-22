@@ -42,3 +42,12 @@ Dismissal confirms disappearance of the observed dialog. Keep the original appli
 Test sanitized fixtures for normal and supported UI, unsupported apps, invalid or stale XML, foreground changes, ambiguous controls, transport changes, evidence write failures, still-visible dialogs, timeouts, and cancellation. Verify the recovery profile separately on its documented emulator.
 
 See the [Android ANR guide](https://developer.android.com/topic/performance/issues/anr) and [Appium research](../research/appium.md).
+
+## Saved hierarchy research
+
+The offline research detector checks one Maestro JSON hierarchy for the English Pixel Launcher dialog reported in [issue #74](../research/maestro.md#first-validation-candidate).
+A match requires one alert title and both ANR controls in the same Android parent panel.
+Return the original title and all three resource IDs for a match.
+Report incomplete, ambiguous or malformed evidence as `indeterminate`.
+A usable hierarchy without this signature yields `not_detected`.
+The result cannot establish why a test failed or grant permission for recovery.
