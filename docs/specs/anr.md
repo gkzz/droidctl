@@ -51,3 +51,25 @@ Return the original title and all three resource IDs for a match.
 Report incomplete, ambiguous or malformed evidence as `indeterminate`.
 A usable hierarchy without this signature yields `not_detected`.
 The result cannot establish why a test failed or grant permission for recovery.
+
+### Offline research command
+
+From the repository root, build the helper and pass one saved Maestro hierarchy on standard input.
+This example uses the sanitized Pixel Launcher panel from the host tests.
+
+```sh
+go build -o /tmp/anr-check ./cmd/anr-check
+/tmp/anr-check < internal/adb/testdata/anr/pixel-launcher/pr85.json
+```
+
+The example exits with code 1 and writes one JSON object to standard output.
+Only a match includes the original `title` and `resource_ids` in title, Close and Wait order.
+
+| Exit code | Result |
+| --- | --- |
+| 0 | `not_detected` |
+| 1 | `detected` |
+| 2 | Unexpected arguments. The command prints usage on standard error. |
+| 3 | `indeterminate`, including read failures and input over 4 MiB, or failure to write the result |
+
+The helper runs without ADB. Keep its exit code separate from the original test result.
