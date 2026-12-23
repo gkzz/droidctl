@@ -18,6 +18,8 @@ Device capture and the public command remain proposed.
 
 A usable document has one `hierarchy` root and at least one `node` with a package and class.
 Nodes must identify their package. Explicitly hidden nodes make the observation inconclusive.
+An ordinary confirmation in a separate panel does not affect detection, regardless of its position in the document.
+Two or more ANR panels or duplicate titles in the same panel yield `indeterminate`.
 The classifier recognizes English titles ending in “isn't responding” or “isn’t responding” and Japanese titles of the form “「App」は応答していません”.
 It reports the panel owner's package and the app label from the title separately.
 A label alone cannot identify the affected package or justify recovery.

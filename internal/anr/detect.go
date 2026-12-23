@@ -14,13 +14,16 @@ type Finding struct {
 	AppLabel string
 }
 
-type panel struct{ owner string }
+type panel struct {
+	owner    string
+	hasTitle bool
+}
 
 type observation struct {
-	usable                bool
-	panel                 *panel
-	title, closeApp, wait bool
-	label                 string
+	usable         bool
+	panel          *panel
+	closeApp, wait bool
+	label          string
 }
 
 // DetectXML classifies one foreground UI Automator hierarchy without device access.
@@ -61,7 +64,7 @@ func DetectXML(data []byte) Finding {
 			}
 			current := stack[len(stack)-1]
 			if attrs["resource-id"] == "android:id/parentPanel" {
-				current = &panel{attrs["package"]}
+				current = &panel{owner: attrs["package"]}
 			}
 			if !seen.add(attrs, current) {
 				return unknown
@@ -100,7 +103,6 @@ func (o *observation) add(attrs map[string]string, current *panel) bool {
 		return false
 	}
 	o.usable = o.usable || strings.TrimSpace(attrs["class"]) != ""
-	var field *bool
 	switch attrs["resource-id"] {
 	case "android:id/alertTitle":
 		text := strings.TrimSpace(attrs["text"])
@@ -111,19 +113,31 @@ func (o *observation) add(attrs map[string]string, current *panel) bool {
 		if current == nil {
 			return label == ""
 		}
+		// Ordinary titles count toward panel uniqueness without selecting an ANR panel.
+		if current.hasTitle {
+			return false
+		}
+		current.hasTitle = true
+		if label == "" {
+			return true
+		}
 		o.label = label
-		field = &o.title
 	case "android:id/aerr_close":
-		field = &o.closeApp
+		if o.closeApp {
+			return false
+		}
+		o.closeApp = true
 	case "android:id/aerr_wait":
-		field = &o.wait
+		if o.wait {
+			return false
+		}
+		o.wait = true
 	default:
 		return true
 	}
-	if *field || current == nil || current.owner != pkg || (o.panel != nil && o.panel != current) {
+	if current == nil || current.owner != pkg || (o.panel != nil && o.panel != current) {
 		return false
 	}
-	*field = true
 	o.panel = current
 	return true
 }
