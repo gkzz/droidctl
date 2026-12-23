@@ -22,6 +22,7 @@ Nodes must identify their package. Explicitly hidden nodes make the observation 
 An ordinary confirmation in a separate panel does not affect detection, regardless of its position in the document.
 Two or more ANR panels or duplicate titles in the same panel yield `indeterminate`.
 The classifier recognizes English titles ending in “isn't responding” or “isn’t responding” and Japanese titles of the form “「App」は応答していません”.
+If either title pattern has a missing or blank app label, the result is `indeterminate` even without ANR controls.
 It reports the panel owner's package and the app label from the title separately.
 A label alone cannot identify the affected package or justify recovery.
 

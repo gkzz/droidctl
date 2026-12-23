@@ -17,6 +17,7 @@ func TestDetectXML(t *testing.T) {
 	const pixel = start + dialog + end
 	const declaration = `<?xml version="1.0"?>`
 	const confirm = `<node package="android" resource-id="android:id/alertTitle" text="Confirm"/>`
+	const titleOnly = start + panel + title + "</node>" + end
 	unknown := Finding{Status: "indeterminate"}
 	absent := Finding{Status: "not_detected"}
 	for _, tt := range []struct {
@@ -54,7 +55,11 @@ func TestDetectXML(t *testing.T) {
 		{"duplicate control", strings.Replace(pixel, wait, wait+wait, 1), unknown},
 		{"missing wait", strings.Replace(pixel, wait, "", 1), unknown},
 		{"missing title", strings.Replace(pixel, title, "", 1), unknown},
-		{"title only", start + panel + title + "</node>" + end, unknown},
+		{"title only", titleOnly, unknown},
+		{"English suffix only", strings.Replace(titleOnly, "Pixel Launcher ", "", 1), unknown},
+		{"curly apostrophe suffix only", strings.Replace(titleOnly, "Pixel Launcher isn't", "isn’t", 1), unknown},
+		{"Japanese empty label", strings.Replace(titleOnly, "Pixel Launcher isn't responding", "「」は応答していません", 1), unknown},
+		{"Japanese blank label", strings.Replace(titleOnly, "Pixel Launcher isn't responding", "「　」は応答していません", 1), unknown},
 		{"unrecognized title", strings.Replace(pixel, "Pixel Launcher isn't responding", "Confirm", 1), unknown},
 		{"split panels", start + panel + title + "</node>" + panel + wait + closeApp + "</node>" + end, unknown},
 		{"mixed owners", strings.Replace(pixel, wait, strings.Replace(wait, "android", "other", 1), 1), unknown},

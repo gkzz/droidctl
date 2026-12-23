@@ -110,16 +110,19 @@ func (o *observation) add(attrs map[string]string, current *panel) bool {
 		if text == "" {
 			return false
 		}
-		label := appLabel(text)
+		label, matched := appLabel(text)
+		if matched && label == "" {
+			return false
+		}
 		if current == nil {
-			return label == ""
+			return !matched
 		}
 		// Ordinary titles count toward panel uniqueness without selecting an ANR panel.
 		if current.hasTitle {
 			return false
 		}
 		current.hasTitle = true
-		if label == "" {
+		if !matched {
 			return true
 		}
 		o.label = label
@@ -143,16 +146,20 @@ func (o *observation) add(attrs map[string]string, current *panel) bool {
 	return true
 }
 
-func appLabel(title string) string {
-	for _, suffix := range []string{" isn't responding", " isn’t responding"} {
-		if label, ok := strings.CutSuffix(title, suffix); ok {
-			return strings.TrimSpace(label)
+// appLabel reports a matching ANR title even when the app name is missing.
+func appLabel(title string) (string, bool) {
+	for _, suffix := range []string{"isn't responding", "isn’t responding"} {
+		if title == suffix {
+			return "", true
+		}
+		if label, ok := strings.CutSuffix(title, " "+suffix); ok {
+			return strings.TrimSpace(label), true
 		}
 	}
 	if rest, ok := strings.CutPrefix(title, "「"); ok {
 		if label, ok := strings.CutSuffix(rest, "」は応答していません"); ok {
-			return strings.TrimSpace(label)
+			return strings.TrimSpace(label), true
 		}
 	}
-	return ""
+	return "", false
 }
