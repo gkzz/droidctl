@@ -4,6 +4,27 @@ Status: Proposed for v0.1.0
 
 ANR means “application not responding.” Android can raise ANRs without displaying a dialog. `anr detect` examines the current foreground UI and reports `detected`, `not_detected`, or `indeterminate`. Report `indeterminate` when the hierarchy is missing, invalid, or insufficient to assess the visible UI. Detection can recognize an ANR outside the recovery profile.
 
+## Offline XML classification
+
+The internal `DetectXML` function examines one UI Automator XML document supplied by the caller.
+It assumes the caller captured the foreground UI. It cannot verify freshness or window focus.
+Device capture and the public command remain proposed.
+
+| Result | Evidence |
+| --- | --- |
+| `detected` | One Android parent panel contains a unique ANR title, Close control and Wait control. All four nodes belong to the same package. |
+| `not_detected` | A usable hierarchy contains no recognized ANR title or ANR controls. |
+| `indeterminate` | The document is missing, malformed or insufficient, or the dialog evidence is incomplete or ambiguous. |
+
+A usable document has one `hierarchy` root and at least one `node` with a package and class.
+Nodes must identify their package. Explicitly hidden nodes make the observation inconclusive.
+The classifier recognizes English titles ending in “isn't responding” or “isn’t responding” and Japanese titles of the form “「App」は応答していません”.
+It reports the panel owner's package and the app label from the title separately.
+A label alone cannot identify the affected package or justify recovery.
+
+The [host tests](../../internal/anr/detect_test.go) use synthetic XML with titles and resource IDs from [sanitized Maestro panels](../research/pixel-launcher-anr-feasibility.md#evidence-provenance-and-fixtures).
+The XML structure and package assignments still need verification against emulator captures.
+
 ## Recovery profile
 
 Start with one reproduced case. Use the [reported Pixel Launcher failure](../research/maestro.md#first-validation-candidate) as the first validation candidate. Record the exact emulator image/build, app, locale, display configuration, ANR and control signatures, and observable before and after window states.
