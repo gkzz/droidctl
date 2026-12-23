@@ -17,6 +17,7 @@ Device capture and the public command remain proposed.
 | `indeterminate` | The document is missing, malformed or insufficient, or the dialog evidence is incomplete or ambiguous. |
 
 A usable document has one `hierarchy` root and at least one `node` with a package and class.
+The classifier accepts one optional UTF-8 byte order mark at the start of the document, before any XML declaration.
 Nodes must identify their package. Explicitly hidden nodes make the observation inconclusive.
 An ordinary confirmation in a separate panel does not affect detection, regardless of its position in the document.
 Two or more ANR panels or duplicate titles in the same panel yield `indeterminate`.

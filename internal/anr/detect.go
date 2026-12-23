@@ -32,6 +32,7 @@ func DetectXML(data []byte) Finding {
 	var seen observation
 	var stack []*panel
 	var root bool
+	data = bytes.TrimPrefix(data, []byte("\uFEFF"))
 	decoder := xml.NewDecoder(bytes.NewReader(data))
 	for {
 		offset := decoder.InputOffset()
